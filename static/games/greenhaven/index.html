@@ -100,6 +100,9 @@ const NIGHT_MAX    = 34;   // max night length before dawn
 const FEED_COST    = 6;    // food to shave 1 recovery day
 const MED_COST     = 3;    // meds to instantly heal
 const WOUND_RECOV  = 3;
+const PLAYER_DMG   = 1;    // player melee hit (soldier hits for 2 -> player is weaker)
+const MELEE_R      = 20;   // player melee reach in px
+const ATK_CD       = 0.38; // seconds between swings
 
 /* --------------------------- Scavenge locations -------------------------- */
 const LOCS = [
@@ -474,9 +477,19 @@ function endRunCaught(){
 
 /* ============================ Day / Night ============================== */
 let night=null;   // transient combat state (recomputed each night; not persisted)
+let atkCd=0, atkFlash=0;   // transient player-attack cooldown + swing flash (reset on load, fine)
+function playerAttack(){
+  if(S.phase!=="night" || !night || atkCd>0) return;
+  atkCd=ATK_CD; atkFlash=0.16;
+  const pcx=S.player.x+BOX/2, pcy=S.player.y+BOX/2;
+  for(const z of night.zombies){
+    const d=Math.hypot((z.x+BOX/2)-pcx, (z.y+BOX/2)-pcy);
+    if(d<=MELEE_R) z.hp-=PLAYER_DMG;   // deaths counted by updateNight's repelled filter
+  }
+}
 function startNight(){
   if(mode!=="world") mode="world";
-  S.phase="night";
+  S.phase="night"; atkCd=0; atkFlash=0;
   night = { t:0, zombies:[], soldiers:[], integ:{}, repelled:0, damaged:[], stolen:0, wounded:[] };
   // spawn zombies at random edge tiles
   const n = Math.min(2 + Math.floor((S.day-1)*1.1), 14);   // gentle first nights
@@ -508,6 +521,8 @@ function zBlocked(x,y){
 }
 function updateNight(dt){
   const N=night; N.t+=dt;
+  if(atkCd>0) atkCd-=dt;
+  if(atkFlash>0) atkFlash-=dt;
   const ATTACK_R=15, SOLD_SPD=44*dt, Z_SPD=26*dt;
   // --- soldiers attack / chase zombies ---
   for(const s of N.soldiers){
@@ -561,6 +576,12 @@ function updateNight(dt){
   // --- resolve deaths / wounds (no mid-loop mutation) ---
   N.zombies = N.zombies.filter(z=>{ if(z.hp<=0){ N.repelled++; return false; } return true; });
   N.soldiers = N.soldiers.filter(s=>{ if(s.hp<=0){ s.ref.state="wounded"; s.ref.recoverDay=S.day+WOUND_RECOV; N.wounded.push(s.ref.name); return false; } return true; });
+  // --- gentle knockback: a touching zombie shoves the player (never lethal, no fail) ---
+  const pcx=S.player.x+BOX/2, pcy=S.player.y+BOX/2;
+  for(const z of N.zombies){
+    const dx=pcx-(z.x+BOX/2), dy=pcy-(z.y+BOX/2); const d=Math.hypot(dx,dy);
+    if(d<10 && d>0.01){ moveEnt(S.player, Math.sign(dx)*1.1, Math.sign(dy)*1.1, settSolid); atkFlash=Math.max(atkFlash,0.05); break; }
+  }
   // --- end conditions ---
   if(N.zombies.length===0 || N.t>=NIGHT_MAX){ endNight(); }
 }
@@ -589,9 +610,16 @@ function applyMorning(){
 /* ---------------------------- Key press router --------------------------- */
 function onPress(k){
   if(mode==="world"){
-    if(k==="e"||k===" ") openContext();
-    else if(k==="r") { mode="roster"; menu.idx=0; }
-    else if(k==="h") { mode="tutorial"; tut.page=0; }
+    if(S.phase==="night"){
+      if(k===" ") playerAttack();                       // SPACE = melee attack at night
+      else if(k==="e") toast("NIGHT - SPACE TO ATTACK");
+      else if(k==="r") { mode="roster"; menu.idx=0; }
+      else if(k==="h") { mode="tutorial"; tut.page=0; }
+    } else {
+      if(k==="e"||k===" ") openContext();               // daytime: build / interact
+      else if(k==="r") { mode="roster"; menu.idx=0; }
+      else if(k==="h") { mode="tutorial"; tut.page=0; }
+    }
   }
   else if(mode==="build"){
     if(k==="e"||k===" "){ if(doBuild(menu.tx,menu.ty, CAT_KEYS[menu.idx])) mode="world"; }
@@ -773,6 +801,13 @@ function drawSettlement(){
     // a few stars
     ctx.fillStyle=C.star;
     for(let i=0;i<14;i++){ const sx=(i*53+17)%W, sy=HUD_H+((i*29+5)%40); ctx.fillRect(sx,sy,1,1); }
+    // player melee swing flash (drawn above the dim so it pops)
+    if(atkFlash>0){
+      const px=Math.round(p.x-camX+BOX/2), py=Math.round(p.y-camY-4+6);
+      const off=[[0,8],[0,-8],[-8,0],[8,0]][p.dir];
+      PX.px(ctx,px+off[0]-4,py+off[1]-4,8,8,C.white);
+      PX.px(ctx,px+off[0]-3,py+off[1]-3,6,6,C.accent);
+    }
   }
 }
 function drawScavenge(){
@@ -933,7 +968,8 @@ const TUT=[
   { t:"COLLECTING", l:"Producers show a white dot when READY. Stand on one and press E, then COLLECT to gather. Press E on any building to UPGRADE it too." },
   { t:"RESOURCES", l:"M materials, F food, W water, MED medicine. Harvesting food from gardens/farms SPENDS water - keep water flowing. Storage raises your limit." },
   { t:"DAY & NIGHT", l:"The NIGHT IN bar fills as you play. When it empties, night falls and zombies attack your structures. Walls and fences block and slow them - build defenses!" },
-  { t:"SOLDIERS", l:"Build a BARRACKS, then press E on it to TRAIN SOLDIER (costs M+F). Soldiers auto-fight zombies at night. Wounded soldiers recover over a few days." },
+  { t:"NIGHT COMBAT", l:"At night press SPACE to swing at nearby zombies. You hit weaker than a soldier, so it takes more swings - but every bit helps as a last line. You can NEVER die: a zombie can only shove you back." },
+  { t:"SOLDIERS", l:"Build a BARRACKS, then press E on it to TRAIN SOLDIER (costs M+F). Soldiers auto-fight zombies at night and hit harder than you. Wounded soldiers recover over a few days." },
   { t:"SCAVENGING", l:"Walk to the GATE and press E to send a survivor out (this uses up the day). Grab loot while avoiding the red zombie sight cones. Reach the EXIT to return." },
   { t:"HEALING & HELP", l:"Open ROSTER with R. Press F to FEED an injured member (speeds healing) or M to use MEDS (instant heal). Press H any time to reopen this help. Good luck!" },
 ];
@@ -1009,7 +1045,7 @@ function updateScavenge(dt,now){
 
 /* ================================ Prompts =============================== */
 function worldPrompt(){
-  if(S.phase==="night") return "NIGHT - SOLDIERS & WALLS DEFEND   H=HELP";
+  if(S.phase==="night") return "NIGHT  SPACE: ATTACK   R: ROSTER   H: HELP";
   const [tx,ty]=centerTile(S.player);
   if(SETT.tiles[ty*SW+tx]===4) return "E: SEND SCAVENGER (COSTS A DAY)";
   const st=structAt(tx,ty);
