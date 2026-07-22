@@ -10,8 +10,8 @@
   #cv {
     image-rendering: pixelated;
     image-rendering: crisp-edges;
-    width: 720px;
-    max-width: 96vw;
+    width: 960px;
+    max-width: 100%;      /* responsive: fills the iframe, up to 960px */
     height: auto;         /* preserve the canvas 16:9 intrinsic ratio */
     background: #16324f;
   }
@@ -77,6 +77,67 @@ const PROJECTS = [
   { key:"boat",       name:"BOAT SHOP",  cost:720,  unlockLoc:3, unlockRod:2,  bx:730,  desc:"OPEN SEA +PRO ROD" },
   { key:"deep",       name:"DEEP DOCK",  cost:1400, unlockLoc:4,               bx:1000, desc:"UNLOCKS DEEP TRENCH" },
   { key:"aquarium",   name:"AQUARIUM",   cost:2800, unlockLoc:5, unlockRod:3,  bx:1235, desc:"AQUARIUM POOL +MASTER ROD" },
+];
+
+/* ---- Tutorial pages (all lines kept < 200px wide at scale 1) --------- */
+const TUT = [
+  { t:"WELCOME", body:[
+    "WELCOME TO DEEP HARBOR!",
+    "REBUILD THE HARBOR BY FISHING",
+    "ITS WATERS. THERE IS NO WAY TO",
+    "LOSE - JUST RELAX AND FISH.",
+  ]},
+  { t:"WALK THE DOCKS", body:[
+    "MOVE WITH A / D OR THE",
+    "LEFT / RIGHT ARROW KEYS.",
+    "THE CAMERA FOLLOWS YOU.",
+    "GLOWING POSTS ARE FISHING SPOTS.",
+    "STAND ON ONE AND PRESS E.",
+  ]},
+  { t:"STEP 1: CAST", body:[
+    "FISHING HAS THREE STEPS.",
+    "A POWER METER SWEEPS BACK",
+    "AND FORTH. CLICK OR PRESS E",
+    "TO STOP IT NEAR THE MARKER",
+    "FOR A LONGER, BETTER CAST.",
+  ]},
+  { t:"STEP 2: BITE", body:[
+    "NOW WAIT AND WATCH THE BOBBER.",
+    "WHEN THE '!' BITE APPEARS,",
+    "CLICK OR PRESS E TO STRIKE.",
+    "MISS THE WINDOW? NO HARM -",
+    "IT JUST SWIMS OFF. TRY AGAIN.",
+  ]},
+  { t:"STEP 3: REEL IN", body:[
+    "HOLD TO RAISE THE CATCH ZONE,",
+    "RELEASE TO LET IT DROP.",
+    "KEEP THE FISH IN THE ZONE TO",
+    "FILL THE GREEN CATCH METER.",
+    "WATCH THE STRAIN BAR - IF IT",
+    "MAXES THE LINE SNAPS (NO LOSS).",
+  ]},
+  { t:"SELL OR DONATE", body:[
+    "LAND A FISH AND CHOOSE:",
+    "SELL IT FOR CASH, OR",
+    "DONATE IT TO REBUILD THE TOWN.",
+    "DONATIONS ARE WORTH MORE THAN",
+    "THE CASH VALUE - GIVE FREELY.",
+  ]},
+  { t:"TOWN AND UNLOCKS", body:[
+    "OPEN TOWN WITH T TO FUND",
+    "PROJECTS: LIGHTHOUSE, MARKET,",
+    "BOAT SHOP, AQUARIUM AND MORE.",
+    "EACH ONE UNLOCKS NEW SPOTS,",
+    "BETTER RODS AND DEEPER WATER.",
+  ]},
+  { t:"LOG AND SAVING", body:[
+    "OPEN THE LOG WITH C TO SEE",
+    "ALL 60 FISH - UNCAUGHT SHOW",
+    "AS ??? UNTIL YOU CATCH THEM.",
+    "THE GAME AUTOSAVES EVERY ACTION.",
+    "QUITTING MID-CAST IS SAFE.",
+    "PRESS H ANYTIME FOR THIS HELP.",
+  ]},
 ];
 
 /* ---- Fish species (60: 10 per location). sh = sprite shape ----------- */
@@ -181,7 +242,7 @@ function defaults(){
     caught:{},              // speciesIndex -> {count, best}
     cast:null,              // in-progress cast (safe to resume/cancel)
     result:null,            // caught fish awaiting sell/donate decision
-    seenTut:false,
+    seenTutorial:false,     // has the step-through tutorial been shown once
   };
 }
 let state = merge(defaults(), GG.load(SLUG, null));
@@ -218,6 +279,8 @@ let hotspots=[];              // immediate-mode click regions rebuilt each frame
 let msg="", msgTimer=0;
 let logLoc=0;                 // location tab shown in the collection log
 let walkDist=0;
+let tutPage=0;                // current tutorial page
+let prevMode="harbor";        // screen to return to when the tutorial closes
 
 function setMsg(s, frames){ msg=s; msgTimer=frames||160; }
 
@@ -246,6 +309,7 @@ cv.addEventListener("mousedown", e=>{
   const m=toCanvas(e);
   pointerDown=true;
   if(hitTest(m)) return;
+  if(mode==="tutorial"){ tutNext(); return; }   // click anywhere advances
   actionTap();
 });
 window.addEventListener("mouseup", ()=>{ pointerDown=false; });
@@ -256,9 +320,16 @@ window.addEventListener("keydown", e=>{
   keys[k]=true;
   if([" ","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) e.preventDefault();
   if(e.repeat) return;
+  if(mode==="tutorial"){
+    if(k===" " || k==="e" || k==="Enter" || k==="d" || k==="ArrowRight") tutNext();
+    else if(k==="a" || k==="ArrowLeft") tutPrev();
+    else if(k==="Escape" || k==="h") closeTutorial();
+    return;
+  }
   if(k===" " || k==="e" || k==="Enter") actionTap();
   else if(k==="c") toggleScreen("log");
   else if(k==="t") toggleScreen("shop");
+  else if(k==="h") openTutorial();
   else if(k==="Escape") escape();
 });
 window.addEventListener("keyup", e=>{
@@ -276,6 +347,19 @@ function escape(){
   if(mode==="shop" || mode==="log"){ mode="harbor"; saveNow(); }
   else if(mode==="fishing"){ cancelCast(); }            // quitting mid-cast is safe
 }
+
+/* ---- Tutorial overlay ------------------------------------------------- */
+function openTutorial(){
+  if(mode==="fishing" || mode==="result" || mode==="tutorial") return;
+  prevMode=mode; mode="tutorial"; tutPage=0;
+}
+function closeTutorial(){
+  state.seenTutorial=true;
+  mode = prevMode || "harbor";
+  saveNow();
+}
+function tutNext(){ if(tutPage<TUT.length-1) tutPage++; else closeTutorial(); }
+function tutPrev(){ if(tutPage>0) tutPage--; }
 
 /* Main action tap dispatch (mouse / space / E) */
 function actionTap(){
@@ -799,6 +883,7 @@ function drawHUD(){
   // top-right buttons
   button(W-40,3,37,13,"TOWN", ()=>toggleScreen("shop"), mode==="shop");
   button(W-80,3,38,13,"LOG",  ()=>toggleScreen("log"),  mode==="log");
+  button(W-95,3,13,13,"?",    openTutorial, false);   // help / tutorial
   // location + rod line
   const li=playerLoc();
   panel(3,H-13,W-6,10, PANEL, BORDER);
@@ -983,6 +1068,20 @@ function drawLog(){
   button(W-40, 4, 34, 11, "CLOSE", ()=>{ mode="harbor"; saveNow(); }, false);
 }
 
+function drawTutorial(){
+  p(0,0,W,H,"rgba(6,12,26,0.82)");
+  panel(10,8,W-20,H-16, PANEL, ACC);
+  const pg=TUT[tutPage];
+  tcc(pg.t, W/2, 13, 2, ACC2);
+  p(20, 30, W-40, 1, BORDER);
+  let ly=36;
+  for(const line of pg.body){ tcc(line, W/2, ly, 1, TEXT); ly+=9; }
+  tc((tutPage+1)+" / "+TUT.length, W/2, H-33, 1, DIM);
+  if(tutPage>0) button(12, H-20, 42, 13, "BACK", tutPrev, false);
+  button(W/2-21, H-20, 42, 13, "SKIP", closeTutorial, false);
+  button(W-54, H-20, 42, 13, tutPage<TUT.length-1?"NEXT":"PLAY", tutNext, false);
+}
+
 /* =========================================================================
    MASTER DRAW
    ========================================================================= */
@@ -1005,6 +1104,9 @@ function draw(){
   } else if(mode==="result"){
     drawWorldScene();
     drawResult();
+  } else if(mode==="tutorial"){
+    drawWorldScene();
+    drawTutorial();
   }
 
   // transient message banner
@@ -1019,10 +1121,11 @@ function draw(){
 /* =========================================================================
    BOOT
    ========================================================================= */
-if(!state.seenTut){
-  setMsg("WALK WITH A/D, PRESS E AT A SPOT", 360);
-  state.seenTut=true;
-  saveNow();
+// Show the step-through tutorial once, on the first visit to the harbor.
+// (If we're resuming an in-progress cast or a pending catch, don't interrupt;
+//  the tutorial will appear the next time the player is standing on the dock.)
+if(!state.seenTutorial && mode==="harbor"){
+  openTutorial();
 }
 recompute();
 requestAnimationFrame(loop);

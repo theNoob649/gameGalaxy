@@ -853,18 +853,30 @@ async def play_slot_machine(page):
     await asyncio.sleep(0.1)
 
 
+async def _skip_tutorial(page, slug):
+    # These games show a tutorial overlay on first play. Seed the seenTutorial
+    # flag and reload so the thumbnail captures gameplay, not the overlay.
+    await page.evaluate(
+        """(slug) => { const k = 'gg:save:' + slug;
+            let s = {}; try { s = JSON.parse(localStorage.getItem(k)) || {}; } catch (e) {}
+            s.seenTutorial = true; localStorage.setItem(k, JSON.stringify(s)); }""",
+        slug)
+    await page.reload(wait_until="load")
+    await asyncio.sleep(0.5)
+
+
 async def play_repair_shop(page):
-    # Canvas game: click through to a representative gameplay frame.
+    await _skip_tutorial(page, "repair-shop")
     cv = await page.query_selector("#cv")
     box = await cv.bounding_box()
-    # A couple of clicks to advance past any intro / take a job.
-    for fx, fy in [(0.5, 0.85), (0.5, 0.5)]:
+    # Click a bench slot to take a job so a repair is visible.
+    for fx, fy in [(0.5, 0.82), (0.28, 0.6)]:
         await page.mouse.click(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.35)
 
 
 async def play_greenhaven(page):
-    # Tile-grid walker: nudge the character so the walk animation shows.
+    await _skip_tutorial(page, "greenhaven")
     await page.click("#cv")
     for key in ["KeyD", "KeyD", "KeyS"]:
         await page.keyboard.down(key)
@@ -874,7 +886,7 @@ async def play_greenhaven(page):
 
 
 async def play_deep_harbor(page):
-    # Side-on walker: walk right along the docks a little for a lively frame.
+    await _skip_tutorial(page, "deep-harbor")
     await page.click("#cv")
     for key in ["KeyD", "KeyD", "ArrowRight"]:
         await page.keyboard.down(key)

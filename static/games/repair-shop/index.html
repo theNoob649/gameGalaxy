@@ -10,7 +10,7 @@
   #cv {
     image-rendering: pixelated;
     image-rendering: crisp-edges;
-    width: 720px;
+    width: 920px;                 /* exactly 2x the 460px internal width */
     max-width: 100%;
     height: auto;
     background: #2b1d17;
@@ -20,7 +20,7 @@
 </head>
 <body>
 <div class="game-shell">
-  <canvas id="cv" width="360" height="280"></canvas>
+  <canvas id="cv" width="460" height="340"></canvas>
 </div>
 <script src="../_shared/gg.js"></script>
 <script src="../_shared/pixel.js"></script>
@@ -29,7 +29,7 @@
 /* ============================================================
    THE REPAIR SHOP  —  cozy flat pixel-art repair workshop
    Single-file, self-contained. All progress persists via GG.
-   Internal resolution: 360 x 280, scaled up by CSS (pixelated).
+   Internal resolution: 460 x 340, scaled up 2x by CSS (pixelated).
    ============================================================ */
 
 const SLUG = "repair-shop";
@@ -61,27 +61,24 @@ const C = {
   green:   "#8aa64f",
   black:   "#1a120d",
 };
-// palette pool used to auto-colour part shapes
 const SHAPE_COLS = [C.orange, C.orangeD, C.red, C.redD, C.teal, C.tealD,
                     C.grey, C.gold, C.green, C.cream];
 
-/* ---------- helpers: bitmap draw + hit testing ---------- */
+/* ---------- drawing + hit-testing helpers ---------- */
 function rect(x, y, w, h, col) { PX.px(ctx, x, y, w, h, col); }
-function frame(x, y, w, h, col) {           // 1px outline
+function frame(x, y, w, h, col) {
   rect(x, y, w, 1, col); rect(x, y + h - 1, w, 1, col);
   rect(x, y, 1, h, col); rect(x + w - 1, y, 1, h, col);
 }
-function txt(s, x, y, sc, col)   { PX.text(ctx, s, x, y, sc, col); }
-function txtC(s, x, y, sc, col)  { PX.textCentered(ctx, s, x, y, sc, col); }
-function txtR(s, x, y, sc, col)  { PX.textRight(ctx, s, x, y, sc, col); }
+function txt(s, x, y, sc, col)  { PX.text(ctx, s, x, y, sc, col); }
+function txtC(s, x, y, sc, col) { PX.textCentered(ctx, s, x, y, sc, col); }
+function txtR(s, x, y, sc, col) { PX.textRight(ctx, s, x, y, sc, col); }
+function measure(s, sc) { return PX.measure(s, sc); }
 
-let hotspots = [];                 // rebuilt every frame
+let hotspots = [];
 function hot(x, y, w, h, action) { hotspots.push({ x, y, w, h, action }); }
-function inside(r, mx, my) {
-  return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
-}
+function inside(r, mx, my) { return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h; }
 
-/* small pixel button that draws itself and registers a hotspot */
 function button(label, x, y, w, h, action, opts) {
   opts = opts || {};
   const enabled = opts.enabled !== false;
@@ -106,15 +103,11 @@ function shapeOf(name) {
   shapeCache[name] = s;
   return s;
 }
-
-/* draw a component/part block with its distinguishing pattern.
-   broken => darkened body with cracks. */
 function drawShape(x, y, w, h, name, broken, highlight) {
   const s = shapeOf(name);
   const base = broken ? C.greyD : s.col;
   rect(x, y, w, h, C.black);
   rect(x + 1, y + 1, w - 2, h - 2, base);
-  // pattern overlay in black, inset by 3
   const ix = x + 3, iy = y + 3, iw = w - 6, ih = h - 6;
   const p = s.pattern;
   ctx.fillStyle = C.black;
@@ -132,7 +125,7 @@ function drawShape(x, y, w, h, name, broken, highlight) {
                           if (rx >= 0 && rx < iw) ctx.fillRect(ix + rx, iy + ry, 1, 1); } } }
   else if (p === 7) { for (let ry = 1; ry < ih; ry += 3) for (let rx = 1; rx < iw; rx += 3)
                         ctx.fillRect(ix + rx, iy + ry, 1, 1); }
-  if (broken) {                                   // crack marks
+  if (broken) {
     ctx.fillStyle = C.black;
     ctx.fillRect(x + (w * 0.4 | 0), y + 2, 1, h - 4);
     ctx.fillRect(x + (w * 0.4 | 0) - 2, y + (h / 2 | 0), 5, 1);
@@ -143,37 +136,32 @@ function drawShape(x, y, w, h, name, broken, highlight) {
 }
 
 /* ---------- item catalogue: 30 types across 5 tiers ---------- */
-// [name, tier, [components], fixPref ("solder"|"align"|"any")]
+// [name, tier, [components], fixPref]
 const ITEMS = [
-  // tier 1
   ["RADIO",        1, ["SPEAKER","DIAL","ANTENNA","BOARD"],   "any"],
   ["BICYCLE",      1, ["CHAIN","WHEEL","BRAKE","PEDAL"],      "align"],
   ["MUSIC BOX",    1, ["GEAR","CYLINDER","SPRING","COMB"],    "align"],
   ["WALL CLOCK",   1, ["GEAR","HAND","SPRING","FACE"],        "align"],
   ["DESK LAMP",    1, ["BULB","SWITCH","WIRE","SHADE"],       "solder"],
   ["TOASTER",      1, ["COIL","LEVER","SPRING","TRAY"],       "solder"],
-  // tier 2
   ["FAN",          2, ["MOTOR","BLADE","SWITCH","WIRE"],      "solder"],
   ["KETTLE",       2, ["COIL","SWITCH","BASE","SPOUT"],       "solder"],
   ["CASSETTE",     2, ["MOTOR","BELT","HEAD","GEAR"],         "align"],
   ["TELEPHONE",    2, ["DIAL","SPEAKER","BELL","WIRE"],       "solder"],
   ["BLENDER",      2, ["MOTOR","BLADE","GEAR","SWITCH"],      "any"],
   ["HAIR DRYER",   2, ["MOTOR","COIL","FAN","SWITCH"],        "solder"],
-  // tier 3
   ["CAMERA",       3, ["LENS","SHUTTER","BOARD","FLASH"],     "align"],
   ["SEWING MACH",  3, ["MOTOR","NEEDLE","GEAR","BELT"],       "align"],
   ["RECORD PLAYER",3, ["MOTOR","BELT","NEEDLE","ARM"],        "align"],
   ["MICROWAVE",    3, ["BOARD","FUSE","TUBE","FAN"],          "solder"],
   ["GUITAR AMP",   3, ["TUBE","SPEAKER","BOARD","KNOB"],      "solder"],
   ["CONSOLE",      3, ["BOARD","CHIP","FAN","PORT"],          "solder"],
-  // tier 4
   ["PROJECTOR",    4, ["LENS","MOTOR","REEL","BULB"],         "align"],
   ["COMPUTER",     4, ["BOARD","CHIP","FAN","CAP"],           "solder"],
   ["SYNTH",        4, ["BOARD","KEY","KNOB","CHIP"],          "solder"],
   ["PINBALL",      4, ["COIL","FLIPPER","BOARD","BULB"],      "any"],
   ["ESPRESSO",     4, ["PUMP","COIL","VALVE","GAUGE"],        "solder"],
   ["DRONE",        4, ["MOTOR","BOARD","PROP","BATTERY"],     "align"],
-  // tier 5
   ["ARCADE",       5, ["CRT","BOARD","JOYSTICK","COIN"],      "solder"],
   ["JUKEBOX",      5, ["MOTOR","ARM","AMP","BOARD"],          "align"],
   ["ROBOT",        5, ["SERVO","BOARD","SENSOR","BATTERY"],   "solder"],
@@ -181,9 +169,8 @@ const ITEMS = [
   ["NEON SIGN",    5, ["TUBE","COIL","WIRE","BOARD"],         "solder"],
   ["GRANDFATHER",  5, ["GEAR","PENDULUM","CHIME","WEIGHT"],   "align"],
 ];
-const TIER_PAY = [0, 15, 32, 55, 92, 150];   // index by tier
+const TIER_PAY = [0, 15, 32, 55, 92, 150];
 
-// pool of every distinct component name (for match decoys)
 const ALL_SHAPES = (() => {
   const set = {};
   ITEMS.forEach(it => it[2].forEach(c => set[c] = true));
@@ -218,31 +205,34 @@ function defaults() {
     money: 45,
     tools: { solder: false, multimeter: false, precision: false, laser: false },
     benchSlots: 2,
-    jobs: [],                 // active/queued jobs (see makeJob)
-    owned: {},                // deco key -> count in inventory
-    placed: [],               // { key, gx, gy }
-    placing: null,            // deco key currently being placed
+    jobs: [],
+    owned: {},
+    placed: [],
+    placing: null,
     totalRepairs: 0,
-    view: "shop",             // shop | repair | store
+    view: "shop",
     activeJob: -1,
     storeTab: "tools",
     intro: true,
+    seenTutorial: false,     // NEW: whether the tutorial has been dismissed
   };
 }
 function merge(def, saved) {
   if (saved == null || typeof saved !== "object") return def;
   if (Array.isArray(def)) return Array.isArray(saved) ? saved : def;
-  const out = Array.isArray(def) ? [] : {};
+  const out = {};
   for (const k in def) {
     if (typeof def[k] === "object" && def[k] !== null && !Array.isArray(def[k]))
       out[k] = merge(def[k], saved[k]);
     else out[k] = (k in saved) ? saved[k] : def[k];
   }
+  // preserve dynamic keys that live only in the save (e.g. owned decoration counts)
+  for (const k in saved) if (!(k in out)) out[k] = saved[k];
   return out;
 }
 let S = merge(defaults(), GG.load(SLUG, null));
 
-/* ---------- saving (immediate + throttled for continuous input) ---------- */
+/* ---------- saving ---------- */
 let dirty = false, lastSave = 0;
 function saveNow() { GG.save(SLUG, S); dirty = false; lastSave = performance.now(); }
 function markDirty() { dirty = true; }
@@ -253,9 +243,10 @@ window.addEventListener("beforeunload", () => { if (dirty) saveNow(); });
 const mouse = { x: -1, y: -1, down: false };
 let toast = "", toastT = 0;
 let dragging = false;
+let tutOpen = false, tutPage = 0;
 function say(m) { toast = m; toastT = 2.2; }
 
-/* ---------- tier / progression helpers ---------- */
+/* ---------- progression helpers ---------- */
 function maxTier() {
   let t = 1;
   if (S.tools.solder) t = 2;
@@ -271,25 +262,20 @@ function makeJob() {
   const mt = maxTier();
   const pool = ITEMS.map((it, i) => i).filter(i => ITEMS[i][1] <= mt);
   const idx = pool[(Math.random() * pool.length) | 0];
-  const item = ITEMS[idx];
-  const comps = item[2];
+  const item = ITEMS[idx], comps = item[2];
   const broken = (Math.random() * comps.length) | 0;
   const correctName = comps[broken];
-  // build 4 candidate parts: correct + 3 distinct decoys
   const decoys = shuffle(ALL_SHAPES.filter(n => n !== correctName)).slice(0, 3);
   const parts = shuffle([correctName, ...decoys]);
   const correct = parts.indexOf(correctName);
   let fix = item[3];
   if (fix === "any") fix = Math.random() < 0.5 ? "solder" : "align";
   const nJoints = item[1] < 3 ? 2 : 3;
-  return {
-    item: idx, tier: item[1], step: 0,
-    broken, parts, correct,
-    fix, joints: new Array(nJoints).fill(0), pos: 0,
-  };
+  return { item: idx, tier: item[1], step: 0, broken, parts, correct,
+           fix, joints: new Array(nJoints).fill(0), pos: 0 };
 }
 function takeJob() {
-  if (S.jobs.length >= S.benchSlots) { say("BENCH IS FULL - FINISH A JOB"); return; }
+  if (S.jobs.length >= S.benchSlots) { say("BENCH IS FULL - FINISH A JOB FIRST"); return; }
   const j = makeJob();
   S.jobs.push(j);
   say("NEW JOB: " + ITEMS[j.item][0]);
@@ -301,18 +287,15 @@ function completeRepair() {
   const pay = TIER_PAY[j.tier];
   S.money += pay;
   S.jobs.splice(S.activeJob, 1);
-  S.activeJob = -1;
-  S.view = "shop";
-  S.totalRepairs++;
-  say("REPAIRED! +$" + pay);
+  S.activeJob = -1; S.view = "shop"; S.totalRepairs++;
+  say("REPAIRED! YOU EARNED $" + pay);
   saveNow();
 }
 
 /* ============================================================
-   DECORATION SPRITES
+   DECORATION SPRITES  (~16x16 anchored top-left)
    ============================================================ */
 function drawDeco(key, x, y) {
-  // each sprite fits ~16x16 anchored top-left at x,y
   switch (key) {
     case "plant":
       rect(x + 4, y + 9, 8, 6, C.woodDk); rect(x + 5, y + 8, 6, 1, C.orange);
@@ -347,99 +330,98 @@ function drawDeco(key, x, y) {
 }
 
 /* ============================================================
+   SHARED HUD
+   ============================================================ */
+function drawHUD(title) {
+  rect(0, 0, W, 18, C.black);
+  rect(0, 0, W, 17, C.wallHi);
+  txt(title, 8, 5, 1, C.cream);
+  // help button
+  const hb = { x: W - 24, y: 2, w: 18, h: 14 };
+  rect(hb.x, hb.y, hb.w, hb.h, C.black);
+  rect(hb.x + 1, hb.y + 1, hb.w - 2, hb.h - 2, inside(hb, mouse.x, mouse.y) ? C.gold : C.orange);
+  txtC("?", hb.x + hb.w / 2, hb.y + 4, 1, C.black);
+  hot(hb.x, hb.y, hb.w, hb.h, openTutorial);
+  txtR("$" + S.money, hb.x - 8, 3, 2, C.gold);
+}
+
+/* ============================================================
    SHOP VIEW
    ============================================================ */
-// decoration placement grid
-const GRID = { x: 10, y: 32, tile: 16, cols: 21, rows: 6 };
-
-function drawHUD(title) {
-  rect(0, 0, W, 16, C.black);
-  rect(0, 0, W, 15, C.wallHi);
-  txt(title, 6, 4, 1, C.cream);
-  txtR("$" + S.money, W - 6, 4, 2, C.gold);
-}
+const GRID = { x: 12, y: 44, tile: 18, cols: 24, rows: 7 };
 
 function renderShop() {
   // back wall + window
-  rect(0, 16, W, 14, C.wall);
-  rect(0, 29, W, 1, C.black);
-  rect(250, 18, 40, 10, C.tealD); rect(252, 19, 17, 8, C.teal);
-  rect(271, 19, 17, 8, C.teal); rect(270, 18, 1, 10, C.wall);
-  // floor with plank grid
-  for (let y = GRID.y; y < GRID.y + GRID.rows * GRID.tile; y += GRID.tile) {
+  rect(0, 18, W, 22, C.wall);
+  rect(0, 39, W, 1, C.black);
+  const wx = W - 116;
+  rect(wx, 22, 96, 14, C.tealD);
+  rect(wx + 2, 24, 44, 10, C.teal); rect(wx + 50, 24, 44, 10, C.teal);
+  rect(wx + 47, 22, 2, 14, C.wall);
+  // floor
+  for (let y = GRID.y; y < GRID.y + GRID.rows * GRID.tile; y += GRID.tile)
     for (let x = GRID.x; x < GRID.x + GRID.cols * GRID.tile; x += GRID.tile) {
       const alt = (((x / GRID.tile) | 0) + ((y / GRID.tile) | 0)) % 2;
       rect(x, y, GRID.tile, GRID.tile, alt ? C.floor : C.floor2);
     }
-  }
-  // placement highlight
+  // placement highlight + tile hotspots
   if (S.placing) {
     const g = tileAt(mouse.x, mouse.y);
-    if (g) frame(GRID.x + g.gx * GRID.tile, GRID.y + g.gy * GRID.tile,
-                 GRID.tile, GRID.tile, C.gold);
+    if (g) frame(GRID.x + g.gx * GRID.tile, GRID.y + g.gy * GRID.tile, GRID.tile, GRID.tile, C.gold);
   }
-  // placed decorations
   S.placed.forEach(p => drawDeco(p.key, GRID.x + p.gx * GRID.tile, GRID.y + p.gy * GRID.tile));
-  // register floor tiles as hotspots when placing
-  if (S.placing) {
-    for (let gy = 0; gy < GRID.rows; gy++) for (let gx = 0; gx < GRID.cols; gx++) {
-      hot(GRID.x + gx * GRID.tile, GRID.y + gy * GRID.tile, GRID.tile, GRID.tile,
-          () => placeDeco(gx, gy));
-    }
-  }
+  if (S.placing)
+    for (let gy = 0; gy < GRID.rows; gy++) for (let gx = 0; gx < GRID.cols; gx++)
+      hot(GRID.x + gx * GRID.tile, GRID.y + gy * GRID.tile, GRID.tile, GRID.tile, () => placeDeco(gx, gy));
 
-  // shopkeeper behind counter (left of workbench)
-  drawKeeper(14, 150);
+  drawKeeper(20, 160);
 
   /* ---- workbench ---- */
-  const bx = 8, by = 158, bw = W - 16, bh = 56;
+  const bx = 10, by = 182, bw = W - 20, bh = 72;
   rect(bx, by, bw, bh, C.woodDk);
-  rect(bx, by, bw, 3, C.wood);
+  rect(bx, by, bw, 4, C.wood);
   rect(bx, by, bw, 1, C.black); rect(bx, by + bh - 1, bw, 1, C.black);
-  txt("WORKBENCH", bx + 4, by + 5, 1, C.cream);
-  const slots = S.benchSlots;
-  const sw = (bw - 8) / slots, pad = 4;
+  txt("WORKBENCH", bx + 6, by + 7, 1, C.cream);
+  const slots = S.benchSlots, sw = (bw - 8) / slots, pad = 6;
   for (let i = 0; i < slots; i++) {
-    const sx = bx + 4 + i * sw, sy = by + 14, ssw = sw - pad, ssh = bh - 20;
+    const sx = bx + 4 + i * sw, sy = by + 18, ssw = sw - pad, ssh = bh - 24;
     const job = S.jobs[i];
     rect(sx, sy, ssw, ssh, C.black);
     rect(sx + 1, sy + 1, ssw - 2, ssh - 2, job ? C.wood : C.greyD);
     if (job) {
       const it = ITEMS[job.item];
-      drawItemIcon(sx + ssw / 2 - 8, sy + 4, job.item);
-      txtC(it[0], sx + ssw / 2, sy + ssh - 15, 1, C.black);
-      // tier pips
+      drawItemIcon(sx + ssw / 2 - 10, sy + 6, job.item);
+      txtC(fit(it[0], ssw - 6), sx + ssw / 2, sy + ssh - 20, 1, C.black);
       for (let t = 0; t < job.tier; t++)
-        rect(sx + ssw / 2 - job.tier * 2 + t * 4, sy + ssh - 7, 3, 3, C.gold);
-      // progress dot
+        rect(sx + ssw / 2 - job.tier * 3 + t * 6, sy + ssh - 10, 4, 4, C.gold);
       const stepCol = [C.red, C.orange, C.gold][job.step] || C.green;
-      rect(sx + 2, sy + 2, 4, 4, stepCol);
+      rect(sx + 3, sy + 3, 5, 5, stepCol);
       hot(sx, sy, ssw, ssh, () => openRepair(i));
     } else {
       txtC("EMPTY", sx + ssw / 2, sy + ssh / 2 - 8, 1, C.grey);
-      txtC("TAKE JOB", sx + ssw / 2, sy + ssh / 2 + 2, 1, C.cream);
+      txtC("TAP: TAKE JOB", sx + ssw / 2, sy + ssh / 2 + 3, 1, C.cream);
       hot(sx, sy, ssw, ssh, takeJob);
     }
   }
 
-  /* ---- bottom buttons ---- */
-  button("TAKE JOB", 8, 220, 90, 18, takeJob, { primary: true });
-  button("STORE", 104, 220, 70, 18, () => { S.view = "store"; saveNow(); });
-  txtR("REPAIRS: " + S.totalRepairs, W - 6, 224, 1, C.cream);
-  txtR("TIER " + maxTier() + " UNLOCKED", W - 6, 232, 1, C.grey);
+  /* ---- buttons + info ---- */
+  button("TAKE JOB", 10, 262, 120, 22, takeJob, { primary: true });
+  button("STORE", 138, 262, 96, 22, () => { S.view = "store"; saveNow(); });
+  button("HELP", 240, 262, 70, 22, openTutorial);
+  txtR("REPAIRS: " + S.totalRepairs, W - 8, 264, 1, C.cream);
+  txtR("TIER " + maxTier() + " UNLOCKED", W - 8, 276, 1, C.grey);
 
-  /* ---- message / instructions ---- */
-  drawToast(S.placing
-    ? "PLACING " + decoName(S.placing) + " - CLICK A FLOOR TILE  (X TO CANCEL)"
-    : (S.intro ? "CLICK A BENCH SLOT TO TAKE A JOB, THEN REPAIR IT" : ""));
-  if (S.placing) button("X", W - 22, 244, 16, 14, cancelPlacing);
+  /* ---- message line ---- */
+  drawToast(S.placing ? "PLACING " + decoName(S.placing) + " - CLICK A FLOOR TILE"
+                      : (S.intro ? "TAP A BENCH SLOT TO TAKE A JOB - PRESS H FOR HELP" : ""));
+  if (S.placing) button("CANCEL", W - 74, 292, 64, 18, cancelPlacing);
 }
 
 function drawKeeper(x, y) {
-  rect(x, y + 6, 12, 8, C.teal);            // body/apron
-  rect(x + 1, y, 10, 8, C.cream);           // head
-  rect(x + 2, y + 1, 8, 4, C.woodDk);       // hair
-  rect(x + 3, y + 4, 2, 2, C.black); rect(x + 7, y + 4, 2, 2, C.black); // eyes
+  rect(x, y + 8, 14, 10, C.teal);
+  rect(x + 1, y, 12, 9, C.cream);
+  rect(x + 2, y + 1, 10, 4, C.woodDk);
+  rect(x + 3, y + 5, 2, 2, C.black); rect(x + 8, y + 5, 2, 2, C.black);
 }
 function decoName(key) { const d = DECOS.find(d => d.key === key); return d ? d.name : key; }
 function tileAt(mx, my) {
@@ -450,7 +432,7 @@ function tileAt(mx, my) {
 }
 function placeDeco(gx, gy) {
   if (!S.placing) return;
-  if (S.placed.some(p => p.gx === gx && p.gy === gy)) { say("TILE TAKEN"); return; }
+  if (S.placed.some(p => p.gx === gx && p.gy === gy)) { say("THAT TILE IS TAKEN"); return; }
   S.placed.push({ key: S.placing, gx, gy });
   S.owned[S.placing] = (S.owned[S.placing] || 0) - 1;
   if (S.owned[S.placing] <= 0) { delete S.owned[S.placing]; S.placing = null; }
@@ -459,24 +441,29 @@ function placeDeco(gx, gy) {
 }
 function cancelPlacing() { S.placing = null; saveNow(); }
 
-/* small item icon used on the bench slots */
+// trim a string so it fits maxPx at scale 1
+function fit(str, maxPx) {
+  if (measure(str, 1) <= maxPx) return str;
+  let s = str;
+  while (s.length > 1 && measure(s + ".", 1) > maxPx) s = s.slice(0, -1);
+  return s + ".";
+}
+
 function drawItemIcon(x, y, itemIdx) {
-  const it = ITEMS[itemIdx];
-  const s = shapeOf(it[0]);
-  rect(x, y, 16, 12, C.black);
-  rect(x + 1, y + 1, 14, 10, s.col);
-  rect(x + 3, y + 3, 4, 4, C.cream);
-  rect(x + 9, y + 3, 4, 4, C.greyD);
-  rect(x + 3, y + 8, 10, 2, C.black);
+  const s = shapeOf(ITEMS[itemIdx][0]);
+  rect(x, y, 20, 15, C.black);
+  rect(x + 1, y + 1, 18, 13, s.col);
+  rect(x + 3, y + 3, 5, 5, C.cream);
+  rect(x + 12, y + 3, 5, 5, C.greyD);
+  rect(x + 3, y + 10, 14, 2, C.black);
 }
 
 /* ============================================================
-   REPAIR VIEW  (3-step minigame)
+   REPAIR VIEW
    ============================================================ */
 function openRepair(i) {
   if (!S.jobs[i]) return;
-  S.activeJob = i; S.view = "repair"; S.intro = false;
-  saveNow();
+  S.activeJob = i; S.view = "repair"; S.intro = false; saveNow();
 }
 function exitRepair() { S.activeJob = -1; S.view = "shop"; saveNow(); }
 
@@ -484,122 +471,107 @@ function renderRepair() {
   const job = S.jobs[S.activeJob];
   if (!job) { S.view = "shop"; return; }
   const it = ITEMS[job.item];
-  drawHUD(it[0] + "  REPAIR");
-  // step ribbon
+  drawHUD(it[0] + " REPAIR");
   const steps = ["DIAGNOSE", "MATCH PART", "FIX"];
   for (let i = 0; i < 3; i++) {
-    const sx = 8 + i * 60;
+    const sx = 10 + i * 88;
     const on = i === job.step, done = i < job.step;
-    rect(sx, 20, 56, 12, C.black);
-    rect(sx + 1, 21, 54, 10, on ? C.orange : done ? C.tealD : C.greyD);
-    txtC((i + 1) + " " + steps[i], sx + 28, 23, 1, on ? C.black : C.cream);
+    rect(sx, 22, 82, 15, C.black);
+    rect(sx + 1, 23, 80, 13, on ? C.orange : done ? C.tealD : C.greyD);
+    txtC((i + 1) + " " + steps[i], sx + 41, 26, 1, on ? C.black : C.cream);
   }
-  button("< BACK", W - 54, 20, 48, 12, exitRepair);
+  button("< BACK", W - 58, 22, 52, 15, exitRepair);
 
   if (job.step === 0) renderDiagnose(job, it);
   else if (job.step === 1) renderMatch(job, it);
   else renderFix(job, it);
 }
 
-/* --- step 1: diagnose --- */
 function renderDiagnose(job, it) {
-  txtC("CLICK THE BROKEN PART (IT LOOKS CRACKED)", W / 2, 40, 1, C.cream);
-  // cutaway box
-  const bx = 40, by = 54, bw = W - 80, bh = 150;
+  txtC("CLICK THE BROKEN PART - IT LOOKS CRACKED AND DARK", W / 2, 46, 1, C.cream);
+  const bx = 50, by = 64, bw = W - 100, bh = 172;
   rect(bx, by, bw, bh, C.black);
   rect(bx + 2, by + 2, bw - 4, bh - 4, C.woodDk);
   frame(bx + 6, by + 6, bw - 12, bh - 12, C.wood);
-  const comps = it[2];
-  const cols = 2, cw = 100, ch = 44, gapx = 18, gapy = 14;
-  const totalW = cols * cw + gapx, startX = bx + (bw - totalW) / 2, startY = by + 20;
+  const comps = it[2], cols = 2, cw = 150, ch = 54, gapx = 30, gapy = 26;
+  const totalW = cols * cw + gapx, startX = bx + (bw - totalW) / 2, startY = by + 22;
   comps.forEach((name, i) => {
     const col = i % cols, row = (i / cols) | 0;
     const x = startX + col * (cw + gapx), y = startY + row * (ch + gapy);
     drawShape(x, y, cw, ch, name, i === job.broken, false);
-    txtC(name, x + cw / 2, y + ch + 3, 1, C.cream);
+    txtC(name, x + cw / 2, y + ch + 4, 1, C.cream);
     hot(x, y, cw, ch, () => {
-      if (i === job.broken) { job.step = 1; say("FOUND IT! NOW MATCH A PART."); saveNow(); }
-      else say("NOT THAT ONE - LOOK CLOSER");
+      if (i === job.broken) { job.step = 1; say("FOUND IT! NOW MATCH A NEW PART."); saveNow(); }
+      else say("NOT THAT ONE - LOOK FOR THE CRACKS");
     });
   });
   drawToast();
 }
 
-/* --- step 2: match part --- */
 function renderMatch(job, it) {
   const need = it[2][job.broken];
-  txtC("PICK THE PART THAT MATCHES THE BROKEN ONE", W / 2, 40, 1, C.cream);
-  // reference (broken component)
-  txt("NEEDS:", 20, 66, 1, C.grey);
-  drawShape(70, 58, 46, 30, need, true, false);
-  txt(need, 70, 92, 1, C.gold);
-  frame(64, 52, 58, 46, C.redD);
-  // candidate row
-  const n = job.parts.length, cw = 62, gap = 12;
-  const totalW = n * cw + (n - 1) * gap, sx = (W - totalW) / 2, sy = 120;
+  txtC("PICK THE PART THAT MATCHES THE BROKEN ONE", W / 2, 46, 1, C.cream);
+  txt("BROKEN PART:", 40, 68, 1, C.grey);
+  drawShape(40, 80, 76, 46, need, true, false);
+  frame(38, 78, 80, 50, C.redD);
+  txt(need, 40, 132, 1, C.gold);
+  txt("REPLACEMENTS:", 40, 152, 1, C.grey);
+  const n = job.parts.length, cw = 80, gap = 18;
+  const totalW = n * cw + (n - 1) * gap, sx = (W - totalW) / 2, sy = 168;
   job.parts.forEach((name, i) => {
     const x = sx + i * (cw + gap);
-    drawShape(x, sy, cw, 40, name, false, false);
-    txtC(name, x + cw / 2, sy + 44, 1, C.cream);
-    hot(x, sy, cw, 40, () => {
+    drawShape(x, sy, cw, 48, name, false, false);
+    txtC(fit(name, cw), x + cw / 2, sy + 52, 1, C.cream);
+    hot(x, sy, cw, 48, () => {
       if (i === job.correct) { job.step = 2; say("PERFECT FIT!"); saveNow(); }
-      else say("DOESN'T FIT - TRY ANOTHER");
+      else say("THAT PART DOESN'T FIT - TRY ANOTHER");
     });
   });
   drawToast();
 }
 
-/* --- step 3: fix (solder or align) --- */
-const SOLDER = { y: 150, r: 15, x0: 120, dx: 60 };
-const ALIGN  = { y: 150, x0: 60, span: 210, pw: 34 };
-
+const SOLDER = { y: 196, r: 20, x0: 150, dx: 80 };
+const ALIGN  = { y: 196, x0: 70, span: W - 140, pw: 44 };
 function jointPos(job, i) { return { x: SOLDER.x0 + i * SOLDER.dx, y: SOLDER.y }; }
 
 function renderFix(job, it) {
+  const part = it[2][job.broken];
   if (job.fix === "solder") {
-    txtC("HOLD THE MOUSE ON EACH JOINT TO SOLDER IT", W / 2, 42, 1, C.cream);
-    // part sitting in slot
-    rect(90, 100, W - 180, 26, C.black);
-    rect(92, 102, W - 184, 22, shapeOf(it[2][job.broken]).col);
-    txtC(it[2][job.broken], W / 2, 108, 1, C.black);
+    txtC("HOLD THE MOUSE ON EACH JOINT UNTIL IT FILLS", W / 2, 46, 1, C.cream);
+    rect(110, 110, W - 220, 32, C.black);
+    rect(112, 112, W - 224, 28, shapeOf(part).col);
+    txtC(part, W / 2, 120, 1, C.black);
     job.joints.forEach((f, i) => {
       const p = jointPos(job, i);
       const over = mouse.down && dist(mouse.x, mouse.y, p.x, p.y) < SOLDER.r;
-      // pad
       rect(p.x - SOLDER.r, p.y - SOLDER.r, SOLDER.r * 2, SOLDER.r * 2, C.black);
       rect(p.x - SOLDER.r + 1, p.y - SOLDER.r + 1, SOLDER.r * 2 - 2, SOLDER.r * 2 - 2,
            f >= 1 ? C.green : over ? C.orangeD : C.greyD);
-      // fill ring (bar under)
-      rect(p.x - SOLDER.r, p.y + SOLDER.r + 3, SOLDER.r * 2, 5, C.black);
-      rect(p.x - SOLDER.r + 1, p.y + SOLDER.r + 4, (SOLDER.r * 2 - 2) * f, 3,
-           f >= 1 ? C.green : C.gold);
-      // solder blob
-      if (f >= 1) rect(p.x - 3, p.y - 3, 6, 6, C.grey);
+      rect(p.x - SOLDER.r, p.y + SOLDER.r + 4, SOLDER.r * 2, 6, C.black);
+      rect(p.x - SOLDER.r + 1, p.y + SOLDER.r + 5, (SOLDER.r * 2 - 2) * f, 4, f >= 1 ? C.green : C.gold);
+      if (f >= 1) rect(p.x - 4, p.y - 4, 8, 8, C.grey);
       else txtC("+", p.x, p.y - 3, 1, C.cream);
     });
     const doneN = job.joints.filter(f => f >= 1).length;
-    txtC(doneN + " / " + job.joints.length + " JOINTS SET", W / 2, 190, 1, C.gold);
+    txtC(doneN + " / " + job.joints.length + " JOINTS SOLDERED", W / 2, 252, 1, C.gold);
   } else {
-    txtC("DRAG THE PART (OR ARROW KEYS) INTO THE SLOT", W / 2, 42, 1, C.cream);
+    txtC("DRAG THE PART (OR USE ARROW KEYS) INTO THE SLOT", W / 2, 46, 1, C.cream);
     const A = ALIGN;
-    // rail
-    rect(A.x0, A.y + 18, A.span, 3, C.woodDk);
-    // target slot at right end
+    rect(A.x0, A.y + 22, A.span, 4, C.woodDk);
     const tx = A.x0 + A.span - A.pw;
-    frame(tx - 1, A.y - 1, A.pw + 2, 30, C.gold);
-    txtC("SLOT", tx + A.pw / 2, A.y + 34, 1, C.gold);
-    // sliding part
-    const px = A.x0 + job.pos * (A.span - A.pw);
+    frame(tx - 1, A.y - 1, A.pw + 2, 34, C.gold);
+    txtC("SLOT", tx + A.pw / 2, A.y + 40, 1, C.gold);
+    const pxp = A.x0 + job.pos * (A.span - A.pw);
     const near = Math.abs(job.pos - 1) < 0.06;
-    drawShape(px, A.y, A.pw, 28, it[2][job.broken], false, near);
-    txtC("ALIGNMENT " + Math.round(job.pos * 100) + "%", W / 2, 190, 1, C.gold);
+    drawShape(pxp, A.y, A.pw, 32, part, false, near);
+    txtC("ALIGNMENT " + Math.round(job.pos * 100) + "%", W / 2, 252, 1, C.gold);
   }
   drawToast();
 }
 function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
 
 function updateFix(dt) {
-  if (S.view !== "repair") return;
+  if (tutOpen || S.view !== "repair") return;
   const job = S.jobs[S.activeJob];
   if (!job || job.step !== 2) return;
   if (job.fix === "solder") {
@@ -610,19 +582,16 @@ function updateFix(dt) {
         if (dist(mouse.x, mouse.y, p.x, p.y) < SOLDER.r) {
           job.joints[i] = Math.min(1, f + dt * 0.7);
           markDirty();
-          if (job.joints[i] >= 1) { say("JOINT SET"); saveNow(); }
+          if (job.joints[i] >= 1) { say("JOINT SOLDERED"); saveNow(); }
         }
       });
       if (job.joints.every(f => f >= 1)) completeRepair();
     }
-  } else {
-    if (dragging) {
-      const A = ALIGN;
-      const p = (mouse.x - A.x0 - A.pw / 2) / (A.span - A.pw);
-      job.pos = Math.max(0, Math.min(1, p));
-      markDirty();
-      if (Math.abs(job.pos - 1) < 0.06) { job.pos = 1; dragging = false; say("SNAP!"); completeRepair(); }
-    }
+  } else if (dragging) {
+    const A = ALIGN;
+    job.pos = Math.max(0, Math.min(1, (mouse.x - A.x0 - A.pw / 2) / (A.span - A.pw)));
+    markDirty();
+    if (Math.abs(job.pos - 1) < 0.06) { job.pos = 1; dragging = false; say("SNAP!"); completeRepair(); }
   }
 }
 
@@ -633,15 +602,13 @@ function renderStore() {
   drawHUD("STORE");
   const tabs = [["tools", "TOOLS"], ["bench", "BENCH"], ["decor", "DECOR"]];
   tabs.forEach((t, i) => {
-    const x = 8 + i * 74;
-    const on = S.storeTab === t[0];
-    rect(x, 20, 70, 14, C.black);
-    rect(x + 1, 21, 68, 12, on ? C.orange : C.woodDk);
-    txtC(t[1], x + 35, 23, 1, on ? C.black : C.cream);
-    hot(x, 20, 70, 14, () => { S.storeTab = t[0]; saveNow(); });
+    const x = 10 + i * 98, on = S.storeTab === t[0];
+    rect(x, 22, 92, 16, C.black);
+    rect(x + 1, 23, 90, 14, on ? C.orange : C.woodDk);
+    txtC(t[1], x + 46, 26, 1, on ? C.black : C.cream);
+    hot(x, 22, 92, 16, () => { S.storeTab = t[0]; saveNow(); });
   });
-  button("< SHOP", W - 56, 20, 50, 14, () => { S.view = "shop"; saveNow(); });
-
+  button("< SHOP", W - 64, 22, 58, 16, () => { S.view = "shop"; saveNow(); });
   if (S.storeTab === "tools") renderToolsTab();
   else if (S.storeTab === "bench") renderBenchTab();
   else renderDecorTab();
@@ -650,18 +617,17 @@ function renderStore() {
 
 function renderToolsTab() {
   TOOLS.forEach((t, i) => {
-    const y = 44 + i * 40, x = 10, w = W - 20, h = 34;
-    const owned = S.tools[t.key];
-    const locked = t.req && !S.tools[t.req];
+    const y = 48 + i * 48, x = 12, w = W - 24, h = 42;
+    const owned = S.tools[t.key], locked = t.req && !S.tools[t.req];
     rect(x, y, w, h, C.black);
     rect(x + 1, y + 1, w - 2, h - 2, C.woodDk);
-    drawShape(x + 4, y + 6, 34, 22, t.name, false, false);
-    txt(t.name, x + 44, y + 5, 1, C.cream);
-    txt(t.desc, x + 44, y + 15, 1, C.grey);
-    txt("$" + t.price, x + 44, y + 24, 1, C.gold);
-    if (owned) txtR("OWNED", x + w - 8, y + 14, 1, C.green);
-    else if (locked) txtR("NEED " + TOOLS.find(o => o.key === t.req).name, x + w - 8, y + 14, 1, C.grey);
-    else button("BUY", x + w - 52, y + 9, 44, 16, () => buyTool(t),
+    drawShape(x + 6, y + 7, 42, 28, t.name, false, false);
+    txt(t.name, x + 58, y + 7, 1, C.cream);
+    txt(t.desc, x + 58, y + 19, 1, C.grey);
+    txt("PRICE $" + t.price, x + 58, y + 30, 1, C.gold);
+    if (owned) txtR("OWNED", x + w - 10, y + 18, 1, C.green);
+    else if (locked) txtR("NEEDS " + TOOLS.find(o => o.key === t.req).name, x + w - 10, y + 18, 1, C.grey);
+    else button("BUY", x + w - 70, y + 12, 60, 20, () => buyTool(t),
                 { primary: true, enabled: S.money >= t.price });
   });
 }
@@ -670,29 +636,27 @@ function buyTool(t) {
   if (t.req && !S.tools[t.req]) { say("BUY " + TOOLS.find(o => o.key === t.req).name + " FIRST"); return; }
   if (S.money < t.price) { say("NOT ENOUGH MONEY"); return; }
   S.money -= t.price; S.tools[t.key] = true;
-  say(t.name + " UNLOCKED! TIER " + t.tier + " JOBS AVAILABLE");
+  say(t.name + " UNLOCKED - TIER " + t.tier + " JOBS OPEN");
   saveNow();
 }
 
 function renderBenchTab() {
-  txt("EXTRA WORKBENCH SLOTS LET YOU QUEUE MORE JOBS.", 12, 46, 1, C.cream);
-  txtC("CURRENT SLOTS: " + S.benchSlots, W / 2, 70, 2, C.gold);
+  txtC("EXTRA SLOTS LET YOU QUEUE MORE JOBS AT ONCE", W / 2, 52, 1, C.cream);
+  txtC("CURRENT SLOTS: " + S.benchSlots, W / 2, 78, 2, C.gold);
   const maxSlots = 5;
   if (S.benchSlots >= maxSlots) {
-    txtC("MAXIMUM SLOTS REACHED", W / 2, 110, 1, C.green);
+    txtC("MAXIMUM SLOTS REACHED", W / 2, 120, 1, C.green);
   } else {
     const price = benchPrice();
-    txtC("NEXT SLOT: $" + price, W / 2, 108, 1, C.cream);
-    button("BUY SLOT", W / 2 - 45, 128, 90, 20, buySlot,
+    txtC("NEXT SLOT COSTS $" + price, W / 2, 118, 1, C.cream);
+    button("BUY SLOT", W / 2 - 55, 140, 110, 24, buySlot,
            { primary: true, enabled: S.money >= price });
   }
-  // visualise slots
   for (let i = 0; i < maxSlots; i++) {
-    const x = W / 2 - maxSlots * 16 + i * 32;
-    const have = i < S.benchSlots;
-    rect(x, 170, 26, 22, C.black);
-    rect(x + 1, 171, 24, 20, have ? C.wood : C.greyD);
-    if (have) txtC("OK", x + 13, 177, 1, C.black);
+    const x = W / 2 - maxSlots * 20 + i * 40, have = i < S.benchSlots;
+    rect(x, 192, 34, 28, C.black);
+    rect(x + 1, 193, 32, 26, have ? C.wood : C.greyD);
+    if (have) txtC("OK", x + 17, 202, 1, C.black);
   }
 }
 function benchPrice() { return 80 * (S.benchSlots - 1); }
@@ -700,24 +664,23 @@ function buySlot() {
   if (S.benchSlots >= 5) return;
   const p = benchPrice();
   if (S.money < p) { say("NOT ENOUGH MONEY"); return; }
-  S.money -= p; S.benchSlots++; say("SLOT ADDED!"); saveNow();
+  S.money -= p; S.benchSlots++; say("WORKBENCH SLOT ADDED!"); saveNow();
 }
 
 function renderDecorTab() {
   DECOS.forEach((d, i) => {
-    const y = 42 + i * 27, x = 10, w = W - 20, h = 24;
+    const y = 46 + i * 33, x = 12, w = W - 24, h = 30;
     const owned = S.owned[d.key] || 0;
     rect(x, y, w, h, C.black);
     rect(x + 1, y + 1, w - 2, h - 2, C.woodDk);
-    // preview
-    rect(x + 3, y + 3, 18, 18, C.floor2);
-    drawDeco(d.key, x + 2, y + 2);
-    txt(d.name, x + 26, y + 4, 1, C.cream);
-    txt("$" + d.price, x + 26, y + 13, 1, C.gold);
-    if (owned > 0) txt("x" + owned, x + 70, y + 13, 1, C.green);
-    button("BUY", x + w - 96, y + 5, 40, 14, () => buyDeco(d),
+    rect(x + 4, y + 5, 20, 20, C.floor2);
+    drawDeco(d.key, x + 3, y + 4);
+    txt(d.name, x + 30, y + 6, 1, C.cream);
+    txt("$" + d.price, x + 30, y + 17, 1, C.gold);
+    if (owned > 0) txt("OWNED x" + owned, x + 96, y + 17, 1, C.green);
+    button("BUY", x + w - 116, y + 7, 50, 16, () => buyDeco(d),
            { primary: true, enabled: S.money >= d.price });
-    button("PLACE", x + w - 52, y + 5, 46, 14, () => startPlacing(d.key),
+    button("PLACE", x + w - 60, y + 7, 54, 16, () => startPlacing(d.key),
            { enabled: owned > 0 });
   });
 }
@@ -735,13 +698,98 @@ function startPlacing(key) {
 }
 
 /* ============================================================
-   shared toast line
+   TOAST LINE
    ============================================================ */
 function drawToast(fallback) {
-  const y = 268;
-  rect(0, y - 4, W, 16, C.black);
+  const y = 320;
+  rect(0, y - 5, W, 20, C.black);
   const m = toastT > 0 ? toast : (fallback || "");
   if (m) txtC(m, W / 2, y, 1, toastT > 0 ? C.gold : C.grey);
+}
+
+/* ============================================================
+   TUTORIAL OVERLAY
+   ============================================================ */
+const TUT = [
+  { t: "WELCOME", l: [
+    "YOU RUN A COZY REPAIR WORKSHOP.",
+    "FIX BROKEN GADGETS, EARN MONEY,",
+    "AND UPGRADE YOUR LITTLE SHOP.",
+    "",
+    "NOTHING IS TIMED. THERE IS NO",
+    "FAIL STATE - TAKE YOUR TIME!" ] },
+  { t: "TAKING A JOB", l: [
+    "CLICK AN EMPTY WORKBENCH SLOT,",
+    "OR THE TAKE JOB BUTTON.",
+    "A BROKEN ITEM ARRIVES.",
+    "",
+    "CLICK ITS SLOT TO START REPAIR.",
+    "BUY MORE SLOTS TO QUEUE JOBS." ] },
+  { t: "STEP 1: DIAGNOSE", l: [
+    "THE ITEM OPENS AS A DIAGRAM.",
+    "ONE PART LOOKS CRACKED AND DARK.",
+    "CLICK THAT BROKEN PART.",
+    "",
+    "WRONG CLICKS ARE FINE - JUST",
+    "TRY AGAIN, THERE IS NO PENALTY." ] },
+  { t: "STEP 2: MATCH", l: [
+    "PICK THE REPLACEMENT PART THAT",
+    "MATCHES THE BROKEN ONE BY ITS",
+    "SHAPE, COLOR AND LABEL.",
+    "",
+    "A WRONG PICK JUST SAYS IT DOES",
+    "NOT FIT - KEEP TRYING." ] },
+  { t: "STEP 3: FIX", l: [
+    "SOLDER: HOLD THE MOUSE ON EACH",
+    "JOINT UNTIL ITS BAR FILLS UP.",
+    "",
+    "ALIGN: DRAG THE PART, OR USE THE",
+    "ARROW KEYS, INTO THE SLOT UNTIL",
+    "IT SNAPS. THEN YOU GET PAID!" ] },
+  { t: "THE STORE", l: [
+    "SPEND YOUR MONEY IN THE STORE:",
+    "",
+    "TOOLS UNLOCK HIGHER ITEM TIERS -",
+    "IRON, MULTIMETER, KIT, LASER.",
+    "BENCH ADDS MORE JOB SLOTS.",
+    "DECOR IS BOUGHT THEN PLACED." ] },
+  { t: "PLACING DECOR", l: [
+    "IN STORE, OPEN THE DECOR TAB,",
+    "BUY AN ITEM, THEN HIT PLACE.",
+    "",
+    "BACK IN THE SHOP, CLICK A FLOOR",
+    "TILE TO SET IT DOWN.",
+    "PRESS X TO CANCEL PLACING." ] },
+  { t: "ALWAYS SAVED", l: [
+    "EVERYTHING AUTOSAVES INSTANTLY.",
+    "",
+    "CLOSE THE TAB ANYTIME - EVEN",
+    "MID-SOLDER - AND RETURN TO THE",
+    "EXACT SAME SPOT. NOTHING IS LOST.",
+    "PRESS H ANYTIME TO REOPEN HELP." ] },
+];
+
+function openTutorial() { tutOpen = true; tutPage = 0; }
+function tutNext() { if (tutPage < TUT.length - 1) tutPage++; else closeTutorial(); }
+function tutBack() { if (tutPage > 0) tutPage--; }
+function closeTutorial() { tutOpen = false; if (!S.seenTutorial) { S.seenTutorial = true; saveNow(); } }
+
+function renderTutorial() {
+  hotspots = [];                                   // overlay owns all clicks
+  rect(0, 0, W, H, C.black);
+  const px = 30, py = 38, pw = W - 60, ph = H - 96;
+  rect(px, py, pw, ph, C.woodDk);
+  frame(px, py, pw, ph, C.wood);
+  frame(px + 2, py + 2, pw - 4, ph - 4, C.orange);
+  const page = TUT[tutPage];
+  txtC(page.t, W / 2, py + 16, 2, C.gold);
+  let y = py + 48;
+  page.l.forEach(line => { if (line) txtC(line, W / 2, y, 1, C.cream); y += 14; });
+  txtC("PAGE " + (tutPage + 1) + " OF " + TUT.length, W / 2, py + ph - 44, 1, C.grey);
+  button("SKIP", px + 16, py + ph - 26, 74, 18, closeTutorial);
+  if (tutPage > 0) button("BACK", W / 2 - 37, py + ph - 26, 74, 18, tutBack);
+  const lastP = tutPage === TUT.length - 1;
+  button(lastP ? "START!" : "NEXT", px + pw - 90, py + ph - 26, 74, 18, tutNext, { primary: true });
 }
 
 /* ============================================================
@@ -749,74 +797,62 @@ function drawToast(fallback) {
    ============================================================ */
 function toCanvas(ev) {
   const r = cv.getBoundingClientRect();
-  return {
-    x: (ev.clientX - r.left) * (W / r.width),
-    y: (ev.clientY - r.top) * (H / r.height),
-  };
+  return { x: (ev.clientX - r.left) * (W / r.width), y: (ev.clientY - r.top) * (H / r.height) };
 }
 cv.addEventListener("mousedown", ev => {
-  const p = toCanvas(ev);
-  mouse.x = p.x; mouse.y = p.y; mouse.down = true;
-  handlePress();
+  const p = toCanvas(ev); mouse.x = p.x; mouse.y = p.y; mouse.down = true; handlePress();
 });
-window.addEventListener("mouseup", () => {
-  mouse.down = false;
-  dragging = false;
-});
-cv.addEventListener("mousemove", ev => {
-  const p = toCanvas(ev); mouse.x = p.x; mouse.y = p.y;
-});
-// touch support
+window.addEventListener("mouseup", () => { mouse.down = false; dragging = false; });
+cv.addEventListener("mousemove", ev => { const p = toCanvas(ev); mouse.x = p.x; mouse.y = p.y; });
 cv.addEventListener("touchstart", ev => {
-  ev.preventDefault();
-  const p = toCanvas(ev.touches[0]);
-  mouse.x = p.x; mouse.y = p.y; mouse.down = true;
-  handlePress();
+  ev.preventDefault(); const p = toCanvas(ev.touches[0]);
+  mouse.x = p.x; mouse.y = p.y; mouse.down = true; handlePress();
 }, { passive: false });
 cv.addEventListener("touchmove", ev => {
-  ev.preventDefault();
-  const p = toCanvas(ev.touches[0]); mouse.x = p.x; mouse.y = p.y;
+  ev.preventDefault(); const p = toCanvas(ev.touches[0]); mouse.x = p.x; mouse.y = p.y;
 }, { passive: false });
 window.addEventListener("touchend", () => { mouse.down = false; dragging = false; });
 
 function handlePress() {
-  // begin an align drag if pressing on the sliding part
-  if (S.view === "repair") {
+  if (!tutOpen && S.view === "repair") {
     const job = S.jobs[S.activeJob];
     if (job && job.step === 2 && job.fix === "align") {
-      const A = ALIGN;
-      const px = A.x0 + job.pos * (A.span - A.pw);
-      if (mouse.x >= px - 4 && mouse.x <= px + A.pw + 4 &&
-          mouse.y >= A.y - 4 && mouse.y <= A.y + 32) { dragging = true; return; }
+      const A = ALIGN, pxp = A.x0 + job.pos * (A.span - A.pw);
+      if (mouse.x >= pxp - 6 && mouse.x <= pxp + A.pw + 6 &&
+          mouse.y >= A.y - 6 && mouse.y <= A.y + 38) { dragging = true; return; }
     }
   }
-  // otherwise fire the top-most matching hotspot
-  for (let i = hotspots.length - 1; i >= 0; i--) {
+  for (let i = hotspots.length - 1; i >= 0; i--)
     if (inside(hotspots[i], mouse.x, mouse.y)) { hotspots[i].action(); return; }
-  }
 }
 
 window.addEventListener("keydown", ev => {
+  const k = ev.key;
+  if (k === "h" || k === "H") { tutOpen ? closeTutorial() : openTutorial(); ev.preventDefault(); return; }
+  if (tutOpen) {
+    if (k === "Escape") closeTutorial();
+    else if (k === "ArrowRight" || k === "Enter" || k === " ") { tutNext(); ev.preventDefault(); }
+    else if (k === "ArrowLeft") { tutBack(); ev.preventDefault(); }
+    return;
+  }
   if (S.view === "repair") {
     const job = S.jobs[S.activeJob];
     if (job && job.step === 2 && job.fix === "align") {
-      if (ev.key === "ArrowRight") { job.pos = Math.min(1, job.pos + 0.04); ev.preventDefault(); }
-      else if (ev.key === "ArrowLeft") { job.pos = Math.max(0, job.pos - 0.04); ev.preventDefault(); }
+      if (k === "ArrowRight") { job.pos = Math.min(1, job.pos + 0.04); ev.preventDefault(); }
+      else if (k === "ArrowLeft") { job.pos = Math.max(0, job.pos - 0.04); ev.preventDefault(); }
       else return;
       markDirty();
       if (Math.abs(job.pos - 1) < 0.06) { job.pos = 1; say("SNAP!"); completeRepair(); }
     }
   }
-  if (ev.key === "Escape" || ev.key === "x" || ev.key === "X") {
-    if (S.placing) cancelPlacing();
-  }
+  if (k === "Escape" || k === "x" || k === "X") { if (S.placing) cancelPlacing(); }
 });
 
 /* ============================================================
    MAIN LOOP
    ============================================================ */
-// safety: if a saved view points at a missing job, fall back to shop
 if (S.view === "repair" && !S.jobs[S.activeJob]) { S.view = "shop"; S.activeJob = -1; }
+if (!S.seenTutorial) { tutOpen = true; tutPage = 0; }
 
 let last = 0;
 function frameLoop(ts) {
@@ -826,7 +862,6 @@ function frameLoop(ts) {
 
   updateFix(dt);
 
-  // draw
   ctx.fillStyle = C.bg;
   ctx.fillRect(0, 0, W, H);
   hotspots = [];
@@ -834,9 +869,9 @@ function frameLoop(ts) {
   else if (S.view === "repair") renderRepair();
   else renderStore();
 
-  // throttled persistence for continuous interactions
-  if (dirty && ts - lastSave > 150) saveNow();
+  if (tutOpen) renderTutorial();
 
+  if (dirty && ts - lastSave > 150) saveNow();
   requestAnimationFrame(frameLoop);
 }
 requestAnimationFrame(frameLoop);

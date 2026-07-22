@@ -364,11 +364,13 @@ def _thumb_url(slug):
 # Any device that hasn't seen this exact string before will see the update
 # popup once on their next visit. Once dismissed, the string is stored in
 # localStorage and they don't see it again until the next bump.
-SITE_VERSION = "2026-07-21.a"
+SITE_VERSION = "2026-07-21.b"
 
 UPDATE_NOTES = {
     "version": SITE_VERSION,
     "added": [
+        "Every Cozy game now has a step-by-step tutorial (press H or the ? button anytime) and a bigger play area.",
+        "Greenhaven overhaul: a day/night cycle with a countdown to nightfall, zombie night raids on your base, a barracks + soldiers you can train to defend, a highlighted build tile, vibrant new colors, proper zombie sprites, labeled resources (M/F/W/Med), and real uses for them (Water grows food, Food speeds healing, Meds heal instantly).",
         "New Cozy category with three persistent pixel-art games that autosave on every change and never punish you: The Repair Shop, Greenhaven, and Deep Harbor.",
         "The Repair Shop: run a pixel workshop, fix radios, bikes, clocks and more across 30 items and 5 tool tiers.",
         "Greenhaven: a no-fail settlement builder — walk your survivor around, build, and scavenge past the infected.",

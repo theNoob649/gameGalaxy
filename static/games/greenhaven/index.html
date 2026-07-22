@@ -6,65 +6,72 @@
 <title>Greenhaven</title>
 <link rel="stylesheet" href="../_shared/game.css">
 <style>
-  /* Small internal resolution scaled up nearest-neighbor. */
+  /* Small internal resolution scaled up nearest-neighbor, larger on screen. */
   #cv {
     image-rendering: pixelated;
     image-rendering: crisp-edges;
-    width: 720px;
-    height: 528px;
-    max-width: 96vw;
-    background: #2b3a24;
+    width: 864px;
+    max-width: 100%;
+    height: auto;
+    background: #23331c;
   }
 </style>
 </head>
 <body>
 <div class="game-shell">
-  <canvas id="cv" width="240" height="176"></canvas>
+  <canvas id="cv" width="288" height="208"></canvas>
 </div>
 <script src="../_shared/gg.js"></script>
 <script src="../_shared/pixel.js"></script>
 <script>
 "use strict";
 /* =========================================================================
-   GREENHAVEN — a post-apocalyptic settlement builder with no fail state.
-   One tile-grid renderer + character controller powers both the settlement
-   and the scavenge locations. Flat top-down pixel art, GG persistence, PX text.
+   GREENHAVEN — a post-apocalyptic settlement builder with NO fail state.
+   One reusable tile-grid renderer + character controller powers the
+   settlement, the day/night defense and the scavenge locations.
+   Flat top-down pixel art. GG persistence (autosave every change). PX text.
    ========================================================================= */
 
 const SLUG = "greenhaven";
 const cv  = document.getElementById("cv");
 const ctx = cv.getContext("2d");
-const W = cv.width, H = cv.height;   // internal resolution 240 x 176
-const TILE = 16;                     // pixels per tile (32x32 conceptually, drawn small)
+const W = cv.width, H = cv.height;   // internal resolution 288 x 208
+const TILE = 16;
+const HUD_H = 20;
 PX.setup(ctx);
 
-/* ------------------------- Limited earthy palette ------------------------ */
+/* ------------------------ Vibrant earthy palette ------------------------- */
 const C = {
-  grass:"#4a7a3a", grass2:"#426d33",
-  dirt:"#8a6a45",  dirt2:"#74572f",
-  water:"#3a6b8a", water2:"#325f7c",
-  stone:"#6b6f76", stone2:"#54585f",
-  wood:"#7a5230",  wood2:"#5c3d22",
-  leaf:"#5c9a44",  leafDk:"#3d6b2c",
-  tan:"#c9b48a",   roof:"#93583a",
-  metal:"#8f9aa3", accent:"#e0a83c",
-  danger:"#c0492f",dark:"#1b2416", dark2:"#0e1409",
-  skin:"#d9a066",  white:"#eaf1d9", dim:"#9aad86",
-  hud:"#141b0f",   hudLn:"#33422a", night:"#20301c"
+  grass:"#57bd3c", grass2:"#46a02e",
+  dirt:"#b07a3c",  dirt2:"#8c5d28",
+  water:"#2a95e0", water2:"#1c78c0",
+  stone:"#98a2b0", stone2:"#6d7684",
+  wood:"#a8642c",  wood2:"#743f1a",
+  leaf:"#79d63f",  leafDk:"#3f9a2a",
+  tan:"#ecd493",   roof:"#d06a30",
+  metal:"#b5c1cd", accent:"#ffc422",
+  danger:"#ee4b2b",
+  zbody:"#6fa03c", zdark:"#3d5c22", zrag:"#4b5e2a", zskin:"#93b552",
+  soldier:"#5a7a3a",
+  skin:"#e6ab6a",  white:"#f3f8e4", dim:"#b3ce8c",
+  hud:"#12200f",   hudLn:"#38512c", panel:"#16261263",
+  night:"#22331d", star:"#e6efff",
+  hl:"#f4ff5a",    hl2:"#f3f8e4"
 };
 
 /* --------------------------------- RNG ----------------------------------- */
 function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
 
 /* --------------------------- Structure catalog --------------------------- */
-// style drives the tile artwork; produce = {r:resourceKey, amt}; cap adds survivor slots
+// style = tile artwork; produce = {r,amt}; cap = survivor slots; soldierCap = soldier slots
 const CAT = {
   tent:        {name:"TENT",        cost:{m:15},          style:"hut",   col:C.tan,   cap:1,  desc:"Sleeps one survivor"},
   bunkhouse:   {name:"BUNKHOUSE",   cost:{m:60,w:10},     style:"hut",   col:C.wood,  cap:3,  desc:"Sleeps three survivors"},
+  barracks:    {name:"BARRACKS",    cost:{m:70,f:15},     style:"barracks",col:C.soldier,soldierCap:2, desc:"Houses & trains soldiers"},
   radio:       {name:"RADIO TOWER", cost:{m:110,x:8},     style:"tower", col:C.metal, cap:1,  attract:true, desc:"Calls survivors to you"},
-  garden:      {name:"GARDEN",      cost:{m:20},          style:"plot",  col:C.leaf,  produce:{r:"f",amt:6},  desc:"Grows food"},
-  farm:        {name:"FARM PLOT",   cost:{m:45,w:10},     style:"plot",  col:C.leafDk,produce:{r:"f",amt:14}, desc:"Grows lots of food"},
-  greenhouse:  {name:"GREENHOUSE",  cost:{m:85,w:20},     style:"green", col:C.leaf,  produce:{r:"f",amt:24}, desc:"Big sheltered harvest"},
+  garden:      {name:"GARDEN",      cost:{m:20},          style:"plot",  col:C.leaf,  produce:{r:"f",amt:6},  desc:"Grows food (needs water)"},
+  farm:        {name:"FARM PLOT",   cost:{m:45,w:10},     style:"plot",  col:C.leafDk,produce:{r:"f",amt:14}, desc:"Big food (needs water)"},
+  greenhouse:  {name:"GREENHOUSE",  cost:{m:85,w:20},     style:"green", col:C.leaf,  produce:{r:"f",amt:24}, desc:"Huge food (needs water)"},
   compost:     {name:"COMPOST",     cost:{m:18},          style:"plot",  col:C.wood2, produce:{r:"m",amt:6},  boostFood:true, desc:"Scrap; boosts nearby crops"},
   campfire:    {name:"CAMPFIRE",    cost:{m:12},          style:"fire",  col:C.accent,produce:{r:"f",amt:4},  desc:"Cook a little food"},
   rainbarrel:  {name:"RAIN BARREL", cost:{m:15},          style:"barrel",col:C.water, produce:{r:"w",amt:6},  desc:"Collects rainwater"},
@@ -78,13 +85,21 @@ const CAT = {
   storage:     {name:"STORAGE",     cost:{m:40},          style:"shop",  col:C.tan,   store:200, desc:"Raises stockpile limit"},
   watchtower:  {name:"WATCHTOWER",  cost:{m:70,x:5},      style:"tower", col:C.wood,  watch:true, desc:"Scouts cut scavenge danger"},
   generator:   {name:"GENERATOR",   cost:{m:90,w:10},     style:"shop",  col:C.accent,gen:true, desc:"Boosts adjacent output"},
-  wall:        {name:"STONE WALL",  cost:{m:8},           style:"wall",  col:C.stone, solid:true, desc:"Solid barrier"},
-  fence:       {name:"FENCE",       cost:{m:4},           style:"fence", col:C.wood,  solid:true, desc:"Cheap barrier"},
+  wall:        {name:"STONE WALL",  cost:{m:8},           style:"wall",  col:C.stone, solid:true, desc:"Tough barrier; blocks zombies"},
+  fence:       {name:"FENCE",       cost:{m:4},           style:"fence", col:C.wood,  solid:true, desc:"Cheap barrier; slows zombies"},
 };
 const CAT_KEYS = Object.keys(CAT);
 const RES_NAME = {m:"MATERIALS", f:"FOOD", w:"WATER", x:"MEDS"};
-const RES_SHORT= {m:"M", f:"F", w:"W", x:"X"};
+const RES_LET  = {m:"M", f:"F", w:"W", x:"MED"};   // HUD letters
+const RES_CLET = {m:"M", f:"F", w:"W", x:"Md"};    // compact cost letters
+const RES_COL  = {m:C.metal, f:C.leaf, w:C.water, x:C.white};
 const MAX_LVL = 3;
+
+const DAY_SECONDS  = 55;   // in-game seconds of active play per day
+const NIGHT_MAX    = 34;   // max night length before dawn
+const FEED_COST    = 6;    // food to shave 1 recovery day
+const MED_COST     = 3;    // meds to instantly heal
+const WOUND_RECOV  = 3;
 
 /* --------------------------- Scavenge locations -------------------------- */
 const LOCS = [
@@ -95,10 +110,10 @@ const LOCS = [
 
 /* ------------------------------ Specialties ------------------------------ */
 const SPECS = {
-  scavenger:{name:"SCAVENGER", col:"#4a90b8"},
+  scavenger:{name:"SCAVENGER", col:"#3fb0e0"},
   gardener: {name:"GARDENER",  col:C.leaf},
   forager:  {name:"FORAGER",   col:C.accent},
-  medic:    {name:"MEDIC",     col:"#d07070"},
+  medic:    {name:"MEDIC",     col:"#e06a6a"},
   builder:  {name:"BUILDER",   col:C.wood},
 };
 const SPEC_KEYS = Object.keys(SPECS);
@@ -108,15 +123,18 @@ const NAMES = ["ROSA","KENJI","AMARA","THEO","PRIYA","MILO","NADIA","OSCAR","LEN
 /* ============================ Persistent state =========================== */
 function freshState(){
   return {
-    v:1,
-    day:1, time:0,
-    res:{ m:45, f:12, w:12, x:3 },
-    structures:{},                       // "x,y" -> {k, lvl, readyDay}
+    v:2,
+    day:1,
+    phase:"day",              // "day" | "night"
+    dayTimer:0,               // seconds elapsed in current day (accrues only while open)
+    res:{ m:65, f:22, w:22, x:4 },
+    structures:{},            // "x,y" -> {k, lvl, readyDay, dmg}
     player:{ x: 12*TILE+3, y: 15*TILE+3, dir:0 },
     survivors:[ { id:1, name:"CASS", spec:"scavenger", state:"home", recoverDay:0 } ],
-    nextId:2,
-    run:null,                            // active scavenge run (abandoned on reload)
-    seenIntro:false
+    soldiers:[],              // {id, name, state:"home"|"wounded", recoverDay}
+    nextId:2, nextSid:1,
+    run:null,                 // active scavenge run (abandoned on reload)
+    seenTutorial:false
   };
 }
 function merge(base, over){
@@ -130,20 +148,29 @@ function merge(base, over){
   return out;
 }
 let S = merge(freshState(), GG.load(SLUG, null) || {});
-// Per spec: a scavenge in progress on reload is simply abandoned; survivor is home.
+
+// Reload safety: abandon any in-progress scavenge (survivor comes home safe, no loss).
 if(S.run){
   const sv = S.survivors.find(s=>s.id===S.run.survId);
   if(sv && sv.state==="out") sv.state="home";
   S.run = null;
 }
+// Reload safety: a night in progress resolves peacefully to the next morning
+// (nothing progresses while the tab is closed; this stays 100% no-fail).
+if(S.phase==="night"){
+  S.phase="day"; S.day++; S.dayTimer=0;
+  for(const m of allMembers()) if(m.state!=="home" && S.day>=m.recoverDay) m.state="home";
+  GG.save(SLUG, S);
+}
+function allMembers(){ return S.survivors.concat(S.soldiers); }
 
-/* Save throttling: never 60x/sec — event-driven plus a light movement throttle. */
-let lastMoveSave = 0;
+/* Save throttling: never 60x/sec — event-driven + light throttle. */
+let lastMoveSave=0, saveAccum=0;
 function persist(){ GG.save(SLUG, S); }
 function persistMove(now){ if(now - lastMoveSave > 300){ lastMoveSave = now; persist(); } }
 
 /* ============================ Settlement world =========================== */
-// terrain codes: 0 grass, 1 dirt, 2 water, 3 stone/wall, 4 gate, 5 tree(solid)
+// terrain: 0 grass, 1 dirt, 2 water, 3 stone/wall, 4 gate, 5 tree(solid)
 const SW = 24, SH = 19;
 let SETT = { w:SW, h:SH, tiles:new Array(SW*SH).fill(0) };
 (function buildSettlement(){
@@ -152,27 +179,26 @@ let SETT = { w:SW, h:SH, tiles:new Array(SW*SH).fill(0) };
   for(let y=0;y<SH;y++) for(let x=0;x<SW;x++){
     if(x===0||y===0||x===SW-1||y===SH-1) set(x,y,3); else set(x,y,0);
   }
-  // pond
-  for(let y=3;y<=5;y++) for(let x=4;x<=6;x++) set(x,y,2);
-  // dirt paths
-  for(let y=6;y<=SH-2;y++){ set(11,y,1); set(12,y,1); }
+  for(let y=3;y<=5;y++) for(let x=4;x<=6;x++) set(x,y,2);        // pond
+  for(let y=6;y<=SH-2;y++){ set(11,y,1); set(12,y,1); }          // paths
   for(let x=6;x<=SW-3;x++) set(x,10,1);
-  // trees / scenery (solid, non-buildable)
   [[18,3],[19,3],[18,4],[3,14],[4,15],[20,14],[21,15],[8,3],[9,4]].forEach(([x,y])=>set(x,y,5));
-  // gate in the bottom wall
-  set(12,SH-1,4);
+  set(12,SH-1,4);                                                // gate
 })();
-// idle "yard" spots where home survivors stand
 const YARD = [[14,15],[15,14],[16,15],[13,13],[17,14],[15,16],[18,16],[13,16]];
+const GUARD = [[9,14],[11,14],[13,14],[15,14],[10,13],[12,13],[14,13],[16,14]];
+// interior edge tiles used as night spawn points
+const EDGE = (function(){ const a=[]; for(let x=1;x<SW-1;x++){ a.push([x,1]); a.push([x,SH-2]); }
+  for(let y=1;y<SH-1;y++){ a.push([1,y]); a.push([SW-2,y]); } return a; })();
 
 /* ---------------------- Collision / tile helpers ------------------------- */
 function structAt(x,y){ return S.structures[x+","+y]; }
+function isSolidStruct(st){ return st && CAT[st.k].solid && !st.dmg; }   // damaged walls are passable
 function settSolid(x,y){
   if(x<0||y<0||x>=SW||y>=SH) return true;
   const v = SETT.tiles[y*SW+x];
   if(v===2||v===3||v===5) return true;
-  const st = structAt(x,y);
-  if(st && CAT[st.k].solid) return true;
+  if(isSolidStruct(structAt(x,y))) return true;
   return false;
 }
 function settBuildable(x,y){
@@ -182,83 +208,56 @@ function settBuildable(x,y){
 }
 
 /* ============================ Scavenge maps ============================== */
-// scavenge tile codes: 0 floor, 1 wall, 2 exit
-let scav = null;   // {map:{w,h,tiles}, loot:[], inf:[], surv:{x,y,dir,animT}, camX,camY}
-
+let scav = null;   // {map, loot, inf, surv, ...}
 function genScavenge(loc, seed){
   const rng = mulberry32(seed);
   const tier = loc;
-  const rc = 2 + Math.min(2, Math.floor(tier/4));   // room columns 2..4
-  const rr = 2 + Math.min(1, Math.floor(tier/6));   // room rows 2..3
+  const rc = 2 + Math.min(2, Math.floor(tier/4));
+  const rr = 2 + Math.min(1, Math.floor(tier/6));
   const RW = 5, RH = 5;
   const w = rc*RW+1, h = rr*RH+1;
   const tiles = new Array(w*h).fill(1);
   const idx=(x,y)=>y*w+x;
   const carve=(x,y)=>{ if(x>0&&y>0&&x<w-1&&y<h-1) tiles[idx(x,y)]=0; };
-  // carve rooms
   for(let ry=0;ry<rr;ry++) for(let rx=0;rx<rc;rx++){
     const x0=rx*RW+1, y0=ry*RH+1;
     for(let y=y0;y<y0+RW-1;y++) for(let x=x0;x<x0+RW-1;x++) carve(x,y);
   }
-  // doors between adjacent rooms
   for(let ry=0;ry<rr;ry++) for(let rx=0;rx<rc;rx++){
     const cx=rx*RW+1+Math.floor((RW-1)/2), cy=ry*RH+1+Math.floor((RH-1)/2);
     if(rx<rc-1) carve((rx+1)*RW, cy);
     if(ry<rr-1) carve(cx, (ry+1)*RH);
   }
-  // entry room (bottom-center) + exit door on outer wall
   const erx = Math.floor(rc/2), ery = rr-1;
   const ecx = erx*RW+1+Math.floor((RW-1)/2);
-  const spawnX = ecx, spawnY = ery*RH+1;   // top of entry room, away from the exit door
-  tiles[idx(ecx, h-1)] = 2; // exit tile in the border
+  const spawnX = ecx, spawnY = ery*RH+1;
+  tiles[idx(ecx, h-1)] = 2;
   carve(ecx, h-2);
-
-  // gather floor tiles
   const floors=[];
   for(let y=1;y<h-1;y++) for(let x=1;x<w-1;x++) if(tiles[idx(x,y)]===0) floors.push([x,y]);
   const near=(a,b,d)=>Math.abs(a[0]-b[0])+Math.abs(a[1]-b[1])<=d;
-
-  // loot
   const lootCount = Math.min(3+Math.floor(tier*0.8), Math.max(3, floors.length-6));
-  const loot=[]; const used=new Set();
-  let guard=0;
+  const loot=[]; const used=new Set(); let guard=0;
   while(loot.length<lootCount && guard++<400){
-    const p = floors[(rng()*floors.length)|0];
-    const key=p[0]+","+p[1];
-    if(used.has(key)) continue;
-    if(near(p,[spawnX,spawnY],2)) continue;
+    const p = floors[(rng()*floors.length)|0]; const key=p[0]+","+p[1];
+    if(used.has(key)||near(p,[spawnX,spawnY],2)) continue;
     used.add(key); loot.push({x:p[0], y:p[1], taken:false});
   }
-  // infected
-  const infCount = Math.min(2+tier, 9);
-  const inf=[]; guard=0;
+  const infCount = Math.min(2+tier, 9); const inf=[]; guard=0;
   while(inf.length<infCount && guard++<400){
     const p = floors[(rng()*floors.length)|0];
-    if(near(p,[spawnX,spawnY],4)) continue;
-    if(used.has(p[0]+","+p[1])) continue;
-    const dir=(rng()*4)|0;
-    inf.push({ x:p[0]*TILE+3, y:p[1]*TILE+3, tx:p[0], ty:p[1], dir, chase:0 });
+    if(near(p,[spawnX,spawnY],4)||used.has(p[0]+","+p[1])) continue;
+    inf.push({ x:p[0]*TILE+3, y:p[1]*TILE+3, tx:p[0], ty:p[1], dir:(rng()*4)|0, chase:0 });
   }
   const range = Math.min(5, 3 + Math.floor(tier/3));
-  return {
-    map:{w,h,tiles}, loot, inf, exit:[ecx,h-1], range,
-    surv:{ x:spawnX*TILE+3, y:spawnY*TILE+3, dir:1, animT:0 },
-    caught:false, tier: tier
-  };
+  return { map:{w,h,tiles}, loot, inf, exit:[ecx,h-1], range,
+    surv:{ x:spawnX*TILE+3, y:spawnY*TILE+3, dir:1, animT:0 }, tier };
 }
-
-/* --------------------- Scavenge collision + line of sight ---------------- */
-function scavSolid(x,y){
-  if(x<0||y<0||x>=scav.map.w||y>=scav.map.h) return true;
-  return scav.map.tiles[y*scav.map.w+x]===1;
-}
+function scavSolid(x,y){ if(x<0||y<0||x>=scav.map.w||y>=scav.map.h) return true; return scav.map.tiles[y*scav.map.w+x]===1; }
 function coneTiles(ix,iy,dir,range){
-  const D=[[0,1],[0,-1],[-1,0],[1,0]][dir];
-  const P=[D[1],D[0]];
-  const out=[];
+  const D=[[0,1],[0,-1],[-1,0],[1,0]][dir]; const P=[D[1],D[0]]; const out=[];
   for(let d=1;d<=range;d++){
-    const cx=ix+D[0]*d, cy=iy+D[1]*d;
-    if(scavSolid(cx,cy)) break;
+    const cx=ix+D[0]*d, cy=iy+D[1]*d; if(scavSolid(cx,cy)) break;
     const spread=Math.floor(d/2);
     for(let s=-spread;s<=spread;s++){
       const tx=cx+P[0]*s, ty=cy+P[1]*s;
@@ -271,7 +270,7 @@ function coneTiles(ix,iy,dir,range){
 }
 
 /* =============================== Movement =============================== */
-const BOX = 10;   // collision box size
+const BOX = 10;
 function centerTile(e){ return [ Math.floor((e.x+BOX/2)/TILE), Math.floor((e.y+BOX/2)/TILE) ]; }
 function freeAt(px,py,solidFn){
   const pts=[[px,py],[px+BOX-1,py],[px,py+BOX-1],[px+BOX-1,py+BOX-1]];
@@ -279,10 +278,8 @@ function freeAt(px,py,solidFn){
   return true;
 }
 function moveEnt(e,dx,dy,solidFn){
-  let moved=false;
-  if(dx){ const nx=e.x+dx; if(freeAt(nx,e.y,solidFn)){ e.x=nx; moved=true; } }
-  if(dy){ const ny=e.y+dy; if(freeAt(e.x,ny,solidFn)){ e.y=ny; moved=true; } }
-  return moved;
+  if(dx){ const nx=e.x+dx; if(freeAt(nx,e.y,solidFn)) e.x=nx; }
+  if(dy){ const ny=e.y+dy; if(freeAt(e.x,ny,solidFn)) e.y=ny; }
 }
 
 /* ============================= Input state ============================== */
@@ -304,85 +301,55 @@ function axis(){
 }
 
 /* =============================== Economy ================================= */
-function storageCap(){
-  let cap=250;
-  for(const key in S.structures){ const st=S.structures[key]; const c=CAT[st.k]; if(c.store) cap += c.store*st.lvl; }
-  return cap;
-}
+function storageCap(){ let c=250; for(const k in S.structures){ const st=S.structures[k]; if(CAT[st.k].store&&!st.dmg) c+=CAT[st.k].store*st.lvl; } return c; }
 function homeSurv(){ return S.survivors.filter(s=>s.state==="home"); }
+function homeSold(){ return S.soldiers.filter(s=>s.state==="home"); }
 function hasSpec(sp){ return homeSurv().some(s=>s.spec===sp); }
-function capacity(){
-  let cap=1;
-  for(const key in S.structures){ const st=S.structures[key]; const c=CAT[st.k]; if(c.cap) cap += c.cap*st.lvl; }
-  return cap;
-}
-function watchReduce(){
-  let r=0;
-  for(const key in S.structures){ if(CAT[S.structures[key].k].watch) r++; }
-  return r;
-}
+function capacity(){ let c=1; for(const k in S.structures){ const st=S.structures[k]; if(CAT[st.k].cap&&!st.dmg) c+=CAT[st.k].cap*st.lvl; } return c; }
+function soldierCap(){ let c=0; for(const k in S.structures){ const st=S.structures[k]; if(CAT[st.k].soldierCap&&!st.dmg) c+=CAT[st.k].soldierCap*st.lvl; } return c; }
+function watchReduce(){ let r=0; for(const k in S.structures){ if(CAT[S.structures[k].k].watch&&!S.structures[k].dmg) r++; } return r; }
 function costWith(c, lvl){
   const mul = lvl? (0.8*lvl) : 1;
-  const builderDisc = hasSpec("builder") ? 0.75 : 1;
-  const out={};
-  for(const r in c) out[r]=Math.max(1, Math.round(c[r]*mul*(lvl?1:builderDisc)));
+  const builderDisc = (!lvl && hasSpec("builder")) ? 0.75 : 1;
+  const out={}; for(const r in c) out[r]=Math.max(1, Math.round(c[r]*mul*builderDisc));
   return out;
 }
-function canAfford(cost){
-  const map={m:S.res.m,f:S.res.f,w:S.res.w,x:S.res.x};
-  for(const r in cost){ if((map[r]||0) < cost[r]) return false; }
-  return true;
-}
-function costStr(cost){
-  return Object.keys(cost).map(r=>RES_SHORT[r]+cost[r]).join(" ");
-}
+function canAfford(cost){ for(const r in cost){ if((S.res[r]||0) < cost[r]) return false; } return true; }
+function costStr(cost){ return Object.keys(cost).map(r=>cost[r]+RES_CLET[r]).join(" "); }
 function pay(cost){ for(const r in cost) S.res[r]-=cost[r]; }
-function addRes(r,amt){ S.res[r]=Math.min(storageCap(), (S.res[r]||0)+amt); }
-
-function advanceTime(units){
-  const before=S.day;
-  S.time += units;
-  S.day = 1 + Math.floor(S.time/4);
-  if(S.day!==before){
-    // recovery check
-    for(const s of S.survivors){
-      if(s.state==="injured" && S.day>=s.recoverDay){ s.state="home"; toast(s.name+" HAS RECOVERED"); }
-    }
-  }
-}
+function addRes(r,amt){ S.res[r]=Math.max(0, Math.min(storageCap(), (S.res[r]||0)+amt)); }
+function neighborsHave(x,y,pred){ return [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>{ const st=structAt(x+dx,y+dy); return st&&!st.dmg&&pred(CAT[st.k]); }); }
 
 /* ------------------------------ Build / use ------------------------------ */
-function neighborsHave(x,y,pred){
-  return [[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>{ const st=structAt(x+dx,y+dy); return st&&pred(CAT[st.k],st); });
-}
 function doBuild(x,y,key){
-  const c=CAT[key];
-  const cost=costWith(c.cost,0);
-  if(!canAfford(cost)){ toast("NOT ENOUGH MATERIALS"); return false; }
+  const c=CAT[key]; const cost=costWith(c.cost,0);
+  if(!canAfford(cost)){ toast("NEED "+costStr(cost)); return false; }
   pay(cost);
-  S.structures[x+","+y]={ k:key, lvl:1, readyDay:S.day };
-  advanceTime(1);
+  S.structures[x+","+y]={ k:key, lvl:1, readyDay:S.day, dmg:false };
   toast("BUILT "+c.name);
-  tryArrivals(false);
+  tryArrivals();
   persist();
   return true;
 }
 function collect(x,y){
   const st=structAt(x,y); const c=CAT[st.k];
-  if(!c.produce) return false;
+  if(st.dmg||!c.produce) return false;
   if(S.day < st.readyDay){ toast(c.name+" NOT READY"); return false; }
   let amt = c.produce.amt * st.lvl;
-  // adjacency: generator boosts output; compost boosts nearby food
+  // FOOD harvest requires WATER (item 11)
+  if(c.produce.r==="f"){
+    const wneed = Math.max(2, Math.ceil(amt/8));
+    if(S.res.w < wneed){ toast("NEED "+wneed+" WATER TO HARVEST"); return false; }
+    S.res.w -= wneed;
+  }
   if(neighborsHave(x,y,cc=>cc.gen)) amt = Math.round(amt*1.25);
   if(c.produce.r==="f" && neighborsHave(x,y,cc=>cc.boostFood)) amt = Math.round(amt*1.3);
-  // specialties
   if(c.produce.r==="f" && hasSpec("gardener")) amt=Math.round(amt*1.5);
   if(c.produce.r==="m" && hasSpec("forager"))  amt=Math.round(amt*1.5);
   if(c.produce.r==="x" && hasSpec("medic"))    amt=Math.round(amt*1.4);
   addRes(c.produce.r, amt);
   st.readyDay = S.day + 1;
-  advanceTime(1);
-  toast("+"+amt+" "+RES_NAME[c.produce.r]);
+  toast("+"+amt+RES_CLET[c.produce.r]+(c.produce.r==="f"?"  (-water)":""));
   persist();
   return true;
 }
@@ -393,36 +360,74 @@ function upgrade(x,y){
   if(!canAfford(cost)){ toast("NEED "+costStr(cost)); return false; }
   pay(cost); st.lvl++;
   if(c.produce) st.readyDay=S.day;
-  advanceTime(1);
   toast(c.name+" -> LVL "+st.lvl);
-  if(c.cap) tryArrivals(false);
+  if(c.cap) tryArrivals();
   persist();
   return true;
 }
-function tryArrivals(force){
-  if(S.survivors.length < capacity() || force){
-    if(S.survivors.length>=capacity() && !force) return;
+function repair(x,y){
+  const st=structAt(x,y); const c=CAT[st.k];
+  const cost={ m: Math.max(4, Math.round((c.cost.m||10)*0.5)) };
+  if(!canAfford(cost)){ toast("NEED "+costStr(cost)); return false; }
+  pay(cost); st.dmg=false;
+  toast("REPAIRED "+c.name);
+  persist();
+  return true;
+}
+function trainSoldier(){
+  if(homeSold().length + S.soldiers.filter(s=>s.state==="wounded").length >= soldierCap()){ toast("NO BARRACKS SPACE"); return false; }
+  const cost={m:30,f:10};
+  if(!canAfford(cost)){ toast("NEED "+costStr(cost)); return false; }
+  pay(cost);
+  const nm = pickName();
+  S.soldiers.push({ id:S.nextSid++, name:nm, state:"home", recoverDay:0 });
+  toast(nm+" ENLISTED");
+  persist();
+  return true;
+}
+function pickName(){
+  const used=new Set(allMembers().map(s=>s.name));
+  let nm=NAMES[(Math.random()*NAMES.length)|0], g=0;
+  while(used.has(nm)&&g++<40) nm=NAMES[(Math.random()*NAMES.length)|0];
+  return nm;
+}
+function tryArrivals(){
+  if(S.survivors.length < capacity()){
     const spec = SPEC_KEYS[(Math.random()*SPEC_KEYS.length)|0];
-    const used = new Set(S.survivors.map(s=>s.name));
-    let nm = NAMES[(Math.random()*NAMES.length)|0];
-    let g=0; while(used.has(nm)&&g++<40) nm=NAMES[(Math.random()*NAMES.length)|0];
-    S.survivors.push({ id:S.nextId++, name:nm, spec, state:"home", recoverDay:0 });
-    toast(nm+" JOINED ("+SPECS[spec].name+")");
+    S.survivors.push({ id:S.nextId++, name:pickName(), spec, state:"home", recoverDay:0 });
+    toast(S.survivors[S.survivors.length-1].name+" JOINED ("+SPECS[spec].name+")");
     persist();
   }
 }
 
-/* =============================== UI modes =============================== */
-// "world" | "build" | "struct" | "gate" | "scavenge" | "roster" | "result"
-let mode="world";
-let menu={ idx:0, top:0, tx:0, ty:0, survPick:0, result:null };
+/* -------------------------- Healing (food/meds) -------------------------- */
+function feedHeal(m){
+  if(m.state==="home"){ toast(m.name+" IS HEALTHY"); return; }
+  if(S.res.f < FEED_COST){ toast("NEED "+FEED_COST+" FOOD"); return; }
+  S.res.f -= FEED_COST; m.recoverDay -= 1;
+  if(S.day>=m.recoverDay){ m.state="home"; toast(m.name+" RECOVERED (fed)"); }
+  else toast("FED "+m.name+" (-1 DAY)");
+  persist();
+}
+function medHeal(m){
+  if(m.state==="home"){ toast(m.name+" IS HEALTHY"); return; }
+  if(S.res.x < MED_COST){ toast("NEED "+MED_COST+" MEDS"); return; }
+  S.res.x -= MED_COST; m.state="home"; m.recoverDay=0;
+  toast(m.name+" HEALED WITH MEDS");
+  persist();
+}
 
+/* =============================== UI modes =============================== */
+// "world" | "build" | "struct" | "gate" | "scavenge" | "roster" | "result" | "summary" | "tutorial"
+let mode="world";
+let menu={ idx:0, top:0, tx:0, ty:0, survPick:0, result:null, summary:null };
+let tut={ page:0 };
 let toastTxt="", toastT=0;
 function toast(t){ toastTxt=t; toastT=2.6; }
 
 function openContext(){
+  if(S.phase==="night"){ toast("NIGHT - DEFEND THE BASE"); return; }
   const [tx,ty]=centerTile(S.player);
-  // gate?
   if(SETT.tiles[ty*SW+tx]===4){ openGate(); return; }
   const st=structAt(tx,ty);
   if(st){ mode="struct"; menu.idx=0; menu.tx=tx; menu.ty=ty; return; }
@@ -430,8 +435,8 @@ function openContext(){
   toast("CANNOT BUILD HERE");
 }
 function openGate(){
-  const avail = S.survivors.filter(s=>s.state==="home");
-  if(avail.length===0){ toast("NO SURVIVORS AVAILABLE"); return; }
+  if(S.phase==="night"){ toast("TOO DANGEROUS AT NIGHT"); return; }
+  if(homeSurv().length===0){ toast("NO SURVIVORS AVAILABLE"); return; }
   mode="gate"; menu.idx=0; menu.top=0; menu.survPick=0;
 }
 
@@ -439,35 +444,145 @@ function startRun(locIndex, surv){
   surv.state="out";
   const seed=(Date.now()^(locIndex*2654435761))>>>0;
   scav = genScavenge(locIndex, seed);
-  // scavenger specialty: smaller detection + faster (applied in loop)
   let range = scav.range - watchReduce();
   if(surv.spec==="scavenger") range-=1;
   scav.range = Math.max(2, range);
-  S.run = { loc:locIndex, survId:surv.id, seed, collected:{m:0,f:0,w:0,x:0}, spotted:false, taken:0, total:scav.loot.length };
+  S.run = { loc:locIndex, survId:surv.id, collected:{m:0,f:0,w:0,x:0}, spotted:false, taken:0, total:scav.loot.length };
   mode="scavenge";
   persist();
 }
 function endRunSuccess(){
   const surv=S.survivors.find(s=>s.id===S.run.survId);
-  const col=S.run.collected;
-  for(const r in col) addRes(r, col[r]);
+  for(const r in S.run.collected) addRes(r, S.run.collected[r]);
   if(surv) surv.state="home";
-  advanceTime(4);
-  menu.result={ ok:true, name:surv?surv.name:"?", col, loc:S.run.loc };
+  menu.result={ ok:true, name:surv?surv.name:"?", col:S.run.collected, loc:S.run.loc };
   S.run=null; scav=null; mode="result";
-  tryArrivals(false);
+  S.dayTimer = DAY_SECONDS;   // a scavenge run consumes the day -> night falls on return
+  tryArrivals();
   persist();
 }
 function endRunCaught(){
   const surv=S.survivors.find(s=>s.id===S.run.survId);
-  let recov = 3;
-  if(surv && surv.spec==="medic") recov=2;
-  // clinic present speeds recovery
-  for(const key in S.structures){ if(S.structures[key].k==="clinic"){ recov=Math.max(1,recov-1); break; } }
+  let recov=3; if(surv&&surv.spec==="medic") recov=2;
+  for(const k in S.structures){ if(S.structures[k].k==="clinic"&&!S.structures[k].dmg){ recov=Math.max(1,recov-1); break; } }
   if(surv){ surv.state="injured"; surv.recoverDay=S.day+recov; }
-  advanceTime(4);
   menu.result={ ok:false, name:surv?surv.name:"?", recov, loc:S.run.loc };
   S.run=null; scav=null; mode="result";
+  S.dayTimer = DAY_SECONDS;
+  persist();
+}
+
+/* ============================ Day / Night ============================== */
+let night=null;   // transient combat state (recomputed each night; not persisted)
+function startNight(){
+  if(mode!=="world") mode="world";
+  S.phase="night";
+  night = { t:0, zombies:[], soldiers:[], integ:{}, repelled:0, damaged:[], stolen:0, wounded:[] };
+  // spawn zombies at random edge tiles
+  const n = Math.min(2 + Math.floor((S.day-1)*1.1), 14);   // gentle first nights
+  const hp = 3 + Math.floor(S.day/2);
+  const walk = EDGE.filter(([x,y])=>{ const v=SETT.tiles[y*SW+x]; return (v===0||v===1) && !isSolidStruct(structAt(x,y)); });
+  if(walk.length) for(let i=0;i<n;i++){
+    const p = walk[(Math.random()*walk.length)|0];
+    night.zombies.push({ x:p[0]*TILE+3, y:p[1]*TILE+3, tx:p[0], ty:p[1], hp, cd:0, anim:0, target:null });
+  }
+  // deploy home soldiers
+  const sol = homeSold(); let gi=0;
+  for(const s of sol){ const g=GUARD[gi++ % GUARD.length]; night.soldiers.push({ ref:s, x:g[0]*TILE+3, y:g[1]*TILE+3, hp:6, cd:0, anim:0 }); }
+  persist();
+}
+function maxInteg(st){ const c=CAT[st.k]; const base = c.style==="wall"?8 : c.style==="fence"?5 : 6; return base + (st.lvl-1)*2; }
+function integOf(key){ if(night.integ[key]==null){ const st=S.structures[key]; night.integ[key]= st?maxInteg(st):1; } return night.integ[key]; }
+function chooseTarget(z){
+  let best=null,bd=1e9,bkey=null;
+  for(const key in S.structures){ const st=S.structures[key]; if(st.dmg) continue; if(CAT[st.k].solid) continue;
+    const [x,y]=key.split(",").map(Number); const d=Math.abs(x-z.tx)+Math.abs(y-z.ty);
+    if(d<bd){ bd=d; best=[x,y]; bkey=key; } }
+  if(best) return {tx:best[0], ty:best[1], key:bkey};
+  return {tx:12, ty:SH-3, key:null};   // fall back to base center
+}
+function zBlocked(x,y){
+  if(x<0||y<0||x>=SW||y>=SH) return true;
+  const v=SETT.tiles[y*SW+x]; if(v===2||v===3||v===5) return true;
+  return isSolidStruct(structAt(x,y));   // intact walls block; damaged walls / other structs pass
+}
+function updateNight(dt){
+  const N=night; N.t+=dt;
+  const ATTACK_R=15, SOLD_SPD=44*dt, Z_SPD=26*dt;
+  // --- soldiers attack / chase zombies ---
+  for(const s of N.soldiers){
+    s.anim += dt*6;
+    let tgt=null,bd=1e9;
+    for(const z of N.zombies){ const d=(z.x-s.x)**2+(z.y-s.y)**2; if(d<bd){ bd=d; tgt=z; } }
+    if(tgt){
+      const dd=Math.sqrt(bd);
+      if(dd>ATTACK_R){ if(Math.abs(tgt.x-s.x)>Math.abs(tgt.y-s.y)) s.x+=Math.sign(tgt.x-s.x)*Math.min(SOLD_SPD,Math.abs(tgt.x-s.x)); else s.y+=Math.sign(tgt.y-s.y)*Math.min(SOLD_SPD,Math.abs(tgt.y-s.y)); }
+      else { s.cd-=dt; if(s.cd<=0){ s.cd=0.5; tgt.hp-=2; } }
+    }
+  }
+  // --- zombies: fight soldiers, break walls, damage structures, advance ---
+  for(const z of N.zombies){
+    z.anim += dt*4;
+    const cx=z.tx*TILE+3, cy=z.ty*TILE+3;
+    const aligned = Math.abs(z.x-cx)<0.8 && Math.abs(z.y-cy)<0.8;
+    // adjacent soldier?
+    let sol=null,sd=1e9; for(const s of N.soldiers){ const d=(s.x-z.x)**2+(s.y-z.y)**2; if(d<sd){ sd=d; sol=s; } }
+    if(sol && Math.sqrt(sd) < ATTACK_R){ z.cd-=dt; if(z.cd<=0){ z.cd=0.8; sol.hp-=1; } continue; }
+    if(aligned){
+      z.x=cx; z.y=cy;
+      if(!z.target || (z.target.key && (!S.structures[z.target.key] || S.structures[z.target.key].dmg))) z.target=chooseTarget(z);
+      const T=z.target;
+      const dirs=[[1,0],[-1,0],[0,1],[0,-1]].sort((a,b)=>(Math.abs(z.tx+a[0]-T.tx)+Math.abs(z.ty+a[1]-T.ty))-(Math.abs(z.tx+b[0]-T.tx)+Math.abs(z.ty+b[1]-T.ty)));
+      let acted=false;
+      for(const [dx,dy] of dirs){
+        const nx=z.tx+dx, ny=z.ty+dy, key=nx+","+ny;
+        if(T.key && nx===T.tx && ny===T.ty && S.structures[key] && !S.structures[key].dmg){
+          // reached a producible structure -> attack it
+          z.cd-=dt; if(z.cd<=0){ z.cd=0.7; night.integ[key]=integOf(key)-1;
+            if(night.integ[key]<=0){ damageStructure(key); z.target=null; } }
+          acted=true; break;
+        }
+        const st=S.structures[key];
+        if(isSolidStruct(st)){
+          // break wall/fence
+          z.cd-=dt; if(z.cd<=0){ z.cd=0.7; night.integ[key]=integOf(key)-1;
+            if(night.integ[key]<=0){ st.dmg=true; night.damaged.push(CAT[st.k].name); } }
+          acted=true; break;
+        }
+        if(!zBlocked(nx,ny)){ z.tx=nx; z.ty=ny; acted=true; break; }
+      }
+      if(!acted){ /* stuck: idle a beat */ }
+    } else {
+      const tx=z.tx*TILE+3, ty=z.ty*TILE+3;
+      if(Math.abs(tx-z.x)>Math.abs(ty-z.y)) z.x+=Math.sign(tx-z.x)*Math.min(Z_SPD,Math.abs(tx-z.x));
+      else z.y+=Math.sign(ty-z.y)*Math.min(Z_SPD,Math.abs(ty-z.y));
+    }
+  }
+  // --- resolve deaths / wounds (no mid-loop mutation) ---
+  N.zombies = N.zombies.filter(z=>{ if(z.hp<=0){ N.repelled++; return false; } return true; });
+  N.soldiers = N.soldiers.filter(s=>{ if(s.hp<=0){ s.ref.state="wounded"; s.ref.recoverDay=S.day+WOUND_RECOV; N.wounded.push(s.ref.name); return false; } return true; });
+  // --- end conditions ---
+  if(N.zombies.length===0 || N.t>=NIGHT_MAX){ endNight(); }
+}
+function damageStructure(key){
+  const st=S.structures[key]; if(!st) return;
+  st.dmg=true; night.damaged.push(CAT[st.k].name);
+  const steal=Math.min(S.res.m, 3+S.day);
+  if(steal>0){ S.res.m-=steal; night.stolen+=steal; }
+}
+function endNight(){
+  menu.summary={ repelled:night.repelled, damaged:night.damaged.slice(), stolen:night.stolen, wounded:night.wounded.slice() };
+  night=null;
+  mode="summary";
+  persist();
+}
+function applyMorning(){
+  S.day++; S.phase="day"; S.dayTimer=0;
+  for(const m of allMembers()) if(m.state!=="home" && S.day>=m.recoverDay) m.state="home";
+  // gentle daily food upkeep (never below 0, never a fail state)
+  const pop = homeSurv().length + homeSold().length;
+  S.res.f = Math.max(0, S.res.f - Math.ceil(pop/2));
+  tryArrivals();
   persist();
 }
 
@@ -475,13 +590,14 @@ function endRunCaught(){
 function onPress(k){
   if(mode==="world"){
     if(k==="e"||k===" ") openContext();
-    else if(k==="r") mode="roster";
+    else if(k==="r") { mode="roster"; menu.idx=0; }
+    else if(k==="h") { mode="tutorial"; tut.page=0; }
   }
   else if(mode==="build"){
     if(k==="e"||k===" "){ if(doBuild(menu.tx,menu.ty, CAT_KEYS[menu.idx])) mode="world"; }
     else if(k==="q"||k==="Escape") mode="world";
-    else if(k==="w"||k==="ArrowUp"){ menu.idx=(menu.idx-1+CAT_KEYS.length)%CAT_KEYS.length; clampMenu(); }
-    else if(k==="s"||k==="ArrowDown"){ menu.idx=(menu.idx+1)%CAT_KEYS.length; clampMenu(); }
+    else if(k==="w"||k==="ArrowUp"){ menu.idx=(menu.idx-1+CAT_KEYS.length)%CAT_KEYS.length; clampList(CAT_KEYS.length,7); }
+    else if(k==="s"||k==="ArrowDown"){ menu.idx=(menu.idx+1)%CAT_KEYS.length; clampList(CAT_KEYS.length,7); }
   }
   else if(mode==="struct"){
     const st=structAt(menu.tx,menu.ty); if(!st){ mode="world"; return; }
@@ -493,279 +609,143 @@ function onPress(k){
       const o=opts[menu.idx];
       if(o==="COLLECT"){ collect(menu.tx,menu.ty); mode="world"; }
       else if(o==="UPGRADE"){ upgrade(menu.tx,menu.ty); }
+      else if(o==="REPAIR"){ repair(menu.tx,menu.ty); mode="world"; }
+      else if(o==="TRAIN SOLDIER"){ trainSoldier(); }
       else mode="world";
     }
   }
   else if(mode==="gate"){
-    const avail=S.survivors.filter(s=>s.state==="home");
+    const avail=homeSurv();
     if(k==="q"||k==="Escape") mode="world";
-    else if(k==="w"||k==="ArrowUp"){ menu.idx=(menu.idx-1+LOCS.length)%LOCS.length; clampGate(); }
-    else if(k==="s"||k==="ArrowDown"){ menu.idx=(menu.idx+1)%LOCS.length; clampGate(); }
-    else if(k==="Tab"||k==="\t"){ menu.survPick=(menu.survPick+1)%avail.length; }
+    else if(k==="w"||k==="ArrowUp"){ menu.idx=(menu.idx-1+LOCS.length)%LOCS.length; clampList(LOCS.length,8); }
+    else if(k==="s"||k==="ArrowDown"){ menu.idx=(menu.idx+1)%LOCS.length; clampList(LOCS.length,8); }
+    else if(k==="Tab"){ menu.survPick=(menu.survPick+1)%avail.length; }
     else if(k==="e"||k===" "){ startRun(menu.idx, avail[menu.survPick % avail.length]); }
   }
   else if(mode==="roster"){
-    if(k==="q"||k==="Escape"||k==="r"||k==="e"||k===" ") mode="world";
+    const list=allMembers();
+    if(k==="q"||k==="Escape"||k==="r") mode="world";
+    else if(k==="w"||k==="ArrowUp") menu.idx=(menu.idx-1+Math.max(1,list.length))%Math.max(1,list.length);
+    else if(k==="s"||k==="ArrowDown") menu.idx=(menu.idx+1)%Math.max(1,list.length);
+    else if(k==="f"){ if(list[menu.idx]) feedHeal(list[menu.idx]); }
+    else if(k==="m"){ if(list[menu.idx]) medHeal(list[menu.idx]); }
   }
   else if(mode==="result"){
     if(k==="e"||k===" "||k==="Escape"||k==="q") mode="world";
   }
+  else if(mode==="summary"){
+    if(k==="e"||k===" "||k==="Escape"||k==="q"){ applyMorning(); mode="world"; }
+  }
+  else if(mode==="tutorial"){
+    if(k==="q"||k==="Escape"){ finishTut(); }
+    else if(k==="e"||k===" "||k==="d"||k==="ArrowRight"){ if(tut.page<TUT.length-1) tut.page++; else finishTut(); }
+    else if(k==="a"||k==="ArrowLeft"){ if(tut.page>0) tut.page--; }
+  }
   else if(mode==="scavenge"){
-    if(k==="q"||k==="Escape") endRunSuccess(); // recall: return home safely with whatever was gathered (no fail state)
+    if(k==="q"||k==="Escape") endRunSuccess();   // recall: safe return with what you have
   }
 }
+function finishTut(){ if(!S.seenTutorial){ S.seenTutorial=true; persist(); } mode="world"; }
 function structOpts(st){
-  const c=CAT[st.k]; const o=[];
-  if(c.produce) o.push("COLLECT");
+  const c=CAT[st.k];
+  if(st.dmg) return ["REPAIR","BACK"];
+  const o=[];
+  if(c.produce && S.day>=st.readyDay) o.push("COLLECT");
+  if(c.soldierCap && (homeSold().length + S.soldiers.filter(s=>s.state==="wounded").length) < soldierCap()) o.push("TRAIN SOLDIER");
   if(st.lvl<MAX_LVL) o.push("UPGRADE");
   o.push("BACK");
   return o;
 }
-function clampMenu(){
-  const rows=6;
+function clampList(len,rows){
   if(menu.idx<menu.top) menu.top=menu.idx;
   if(menu.idx>menu.top+rows-1) menu.top=menu.idx-rows+1;
-}
-function clampGate(){
-  const rows=7;
-  if(menu.idx<menu.top) menu.top=menu.idx;
-  if(menu.idx>menu.top+rows-1) menu.top=menu.idx-rows+1;
+  if(menu.top>Math.max(0,len-rows)) menu.top=Math.max(0,len-rows);
 }
 
 /* ============================== Rendering =============================== */
-let camX=0, camY=0;
+let camX=0, camY=0, perfNow=0, last=0;
 function follow(e, mapW, mapH){
-  camX = Math.round(Math.max(0, Math.min(mapW*TILE - W,  e.x+BOX/2 - W/2)));
-  camY = Math.round(Math.max(0, Math.min(mapH*TILE - H,  e.y+BOX/2 - H/2)));
+  const viewH = H-HUD_H;
+  camX = Math.round(e.x+BOX/2 - W/2);
+  camY = Math.round(e.y+BOX/2 - (HUD_H + viewH/2));
+  camX = Math.max(0, Math.min(mapW*TILE - W, camX));
+  camY = Math.max(0, Math.min(mapH*TILE - H, camY));
   if(mapW*TILE < W) camX = -Math.round((W-mapW*TILE)/2);
   if(mapH*TILE < H) camY = -Math.round((H-mapH*TILE)/2);
 }
-function drawChar(sx,sy,dir,frame,moving,col,col2,dark){
+function drawChar(sx,sy,dir,frame,moving,col,col2){
   sx=Math.round(sx); sy=Math.round(sy);
-  if(dark){ // infected silhouette
-    PX.px(ctx,sx+2,sy+1,7,4,C.dark);
-    PX.px(ctx,sx+1,sy+5,9,6,C.dark);
-    // facing eye hint (dim)
-    const eye=C.dark2;
-    if(dir===0) PX.px(ctx,sx+3,sy+3,3,1,eye);
-    if(dir===1) PX.px(ctx,sx+3,sy+1,3,1,eye);
-    if(dir===2) PX.px(ctx,sx+2,sy+2,1,2,eye);
-    if(dir===3) PX.px(ctx,sx+7,sy+2,1,2,eye);
-    let a=sy+11,b=sy+11; if(moving){ if(frame&1)b+=0,a+=1; else a+=0,b+=1; }
-    PX.px(ctx,sx+3,a,2,2,C.dark); PX.px(ctx,sx+6,b,2,2,C.dark);
-    return;
-  }
   PX.px(ctx,sx+3,sy,4,3,C.skin);
-  PX.px(ctx,sx+3,sy,4,1,col2);       // hair
-  PX.px(ctx,sx+2,sy+3,6,5,col);      // body
-  PX.px(ctx,sx+1,sy+4,1,3,col);      // arms
-  PX.px(ctx,sx+8,sy+4,1,3,col);
-  let l1=sy+8,l2=sy+8;
-  if(moving){ if(frame&1)l2+=1; else l1+=1; }
-  PX.px(ctx,sx+3,l1,2,3,col2);
-  PX.px(ctx,sx+5,l2,2,3,col2);
+  PX.px(ctx,sx+3,sy,4,1,col2);
+  PX.px(ctx,sx+2,sy+3,6,5,col);
+  PX.px(ctx,sx+1,sy+4,1,3,col); PX.px(ctx,sx+8,sy+4,1,3,col);
+  let l1=sy+8,l2=sy+8; if(moving){ if(frame&1)l2+=1; else l1+=1; }
+  PX.px(ctx,sx+3,l1,2,3,col2); PX.px(ctx,sx+5,l2,2,3,col2);
 }
-
+function drawZombie(sx,sy,frame){
+  sx=Math.round(sx); sy=Math.round(sy);
+  const sway = frame?1:0;
+  // hunched greenish head
+  PX.px(ctx,sx+4,sy+1+sway,4,3,C.zskin);
+  PX.px(ctx,sx+4,sy+1+sway,4,1,C.zdark);
+  PX.px(ctx,sx+5,sy+2+sway,1,1,C.zdark);        // eye
+  // torso, tattered
+  PX.px(ctx,sx+3,sy+4+sway,6,4,C.zbody);
+  PX.px(ctx,sx+3,sy+7+sway,2,2,C.zrag); PX.px(ctx,sx+7,sy+7+sway,2,2,C.zrag);
+  PX.px(ctx,sx+5,sy+8+sway,1,1,C.zbody);
+  // arms outstretched forward
+  PX.px(ctx,sx,sy+4+sway,3,2,C.zskin); PX.px(ctx,sx+9,sy+4+sway,3,2,C.zskin);
+  // shambling legs
+  PX.px(ctx,sx+3+(frame?0:1), sy+9+sway,2,3,C.zdark);
+  PX.px(ctx,sx+6-(frame?0:1), sy+9+sway,2,3,C.zdark);
+}
+function drawSoldier(sx,sy,frame){
+  sx=Math.round(sx); sy=Math.round(sy);
+  PX.px(ctx,sx+3,sy,4,2,C.stone2);          // helmet
+  PX.px(ctx,sx+3,sy+2,4,2,C.skin);
+  PX.px(ctx,sx+2,sy+4,6,5,C.soldier);
+  PX.px(ctx,sx+1,sy+5,1,3,C.soldier); PX.px(ctx,sx+8,sy+5,1,2,C.soldier);
+  PX.px(ctx,sx+8,sy+6,4,1,C.stone2);        // rifle
+  let l1=sy+9,l2=sy+9; if(frame&1)l1++;else l2++;
+  PX.px(ctx,sx+3,l1,2,3,C.wood2); PX.px(ctx,sx+5,l2,2,3,C.wood2);
+}
 function drawStructTile(sx,sy,st){
-  const c=CAT[st.k]; const col=c.col;
-  const x=sx,y=sy;
+  const c=CAT[st.k]; const col=c.col; const x=sx,y=sy;
   switch(c.style){
-    case "wall":
-      PX.px(ctx,x,y,TILE,TILE,C.stone2);
-      PX.px(ctx,x+1,y+1,6,5,C.stone); PX.px(ctx,x+9,y+1,6,5,C.stone);
-      PX.px(ctx,x+1,y+9,6,5,C.stone); PX.px(ctx,x+9,y+9,6,5,C.stone);
-      break;
-    case "fence":
-      PX.px(ctx,x+1,y+5,14,3,C.wood2);
-      PX.px(ctx,x+2,y+3,2,10,C.wood); PX.px(ctx,x+7,y+3,2,10,C.wood); PX.px(ctx,x+12,y+3,2,10,C.wood);
-      break;
-    case "plot":
-      PX.px(ctx,x+1,y+1,14,14,C.dirt2);
-      for(let r=0;r<3;r++) for(let cc=0;cc<3;cc++) PX.px(ctx,x+3+cc*4,y+3+r*4,3,3,col);
-      break;
-    case "green":
-      PX.px(ctx,x+1,y+1,14,14,C.dirt2);
-      for(let r=0;r<3;r++) for(let cc=0;cc<3;cc++) PX.px(ctx,x+3+cc*4,y+3+r*4,3,3,C.leaf);
-      PX.px(ctx,x+1,y+1,14,2,C.white); // glass roof strip
-      break;
-    case "fire":
-      PX.px(ctx,x+3,y+9,10,4,C.wood2);
-      PX.px(ctx,x+6,y+4,4,7,C.accent); PX.px(ctx,x+7,y+3,2,3,C.white);
-      break;
-    case "barrel":
-      PX.px(ctx,x+3,y+2,10,12,C.wood2);
-      PX.px(ctx,x+4,y+4,8,8,col);
-      PX.px(ctx,x+3,y+6,10,1,C.wood); PX.px(ctx,x+3,y+10,10,1,C.wood);
-      break;
-    case "hut":
-      PX.px(ctx,x+2,y+6,12,8,C.wood2);
-      PX.px(ctx,x+1,y+3,14,4,col);      // roof
-      PX.px(ctx,x+6,y+9,4,5,C.dark2);   // door
-      break;
-    case "shop":
-      PX.px(ctx,x+1,y+5,14,9,C.stone2);
-      PX.px(ctx,x+1,y+3,14,3,col);      // roof band
-      PX.px(ctx,x+3,y+8,4,4,C.dark2); PX.px(ctx,x+9,y+8,4,3,C.metal);
-      break;
-    case "med":
-      PX.px(ctx,x+2,y+3,12,11,C.white);
-      PX.px(ctx,x+6,y+5,3,7,C.leafDk); PX.px(ctx,x+4,y+7,7,3,C.leafDk); // green cross
-      break;
-    case "tower":
-      PX.px(ctx,x+5,y+2,6,12,col);
-      PX.px(ctx,x+3,y+1,10,3,C.wood2);
-      PX.px(ctx,x+6,y+5,4,3,C.dark2);
-      break;
+    case "wall": PX.px(ctx,x,y,TILE,TILE,C.stone2); PX.px(ctx,x+1,y+1,6,5,C.stone); PX.px(ctx,x+9,y+1,6,5,C.stone); PX.px(ctx,x+1,y+9,6,5,C.stone); PX.px(ctx,x+9,y+9,6,5,C.stone); break;
+    case "fence": PX.px(ctx,x+1,y+5,14,3,C.wood2); PX.px(ctx,x+2,y+3,2,10,C.wood); PX.px(ctx,x+7,y+3,2,10,C.wood); PX.px(ctx,x+12,y+3,2,10,C.wood); break;
+    case "plot": PX.px(ctx,x+1,y+1,14,14,C.dirt2); for(let r=0;r<3;r++) for(let cc=0;cc<3;cc++) PX.px(ctx,x+3+cc*4,y+3+r*4,3,3,col); break;
+    case "green": PX.px(ctx,x+1,y+1,14,14,C.dirt2); for(let r=0;r<3;r++) for(let cc=0;cc<3;cc++) PX.px(ctx,x+3+cc*4,y+3+r*4,3,3,C.leaf); PX.px(ctx,x+1,y+1,14,2,C.white); break;
+    case "fire": PX.px(ctx,x+3,y+9,10,4,C.wood2); PX.px(ctx,x+6,y+4,4,7,C.accent); PX.px(ctx,x+7,y+3,2,3,C.white); break;
+    case "barrel": PX.px(ctx,x+3,y+2,10,12,C.wood2); PX.px(ctx,x+4,y+4,8,8,col); PX.px(ctx,x+3,y+6,10,1,C.wood); PX.px(ctx,x+3,y+10,10,1,C.wood); break;
+    case "hut": PX.px(ctx,x+2,y+6,12,8,C.wood2); PX.px(ctx,x+1,y+3,14,4,col); PX.px(ctx,x+6,y+9,4,5,C.wood2); break;
+    case "barracks": PX.px(ctx,x+1,y+5,14,9,C.soldier); PX.px(ctx,x+1,y+3,14,3,C.wood2); PX.px(ctx,x+3,y+8,3,4,C.wood2); PX.px(ctx,x+7,y+7,6,3,C.stone2); PX.px(ctx,x+11,y+1,1,4,C.danger); break;
+    case "shop": PX.px(ctx,x+1,y+5,14,9,C.stone2); PX.px(ctx,x+1,y+3,14,3,col); PX.px(ctx,x+3,y+8,4,4,C.wood2); PX.px(ctx,x+9,y+8,4,3,C.metal); break;
+    case "med": PX.px(ctx,x+2,y+3,12,11,C.white); PX.px(ctx,x+6,y+5,3,7,C.leafDk); PX.px(ctx,x+4,y+7,7,3,C.leafDk); break;
+    case "tower": PX.px(ctx,x+5,y+2,6,12,col); PX.px(ctx,x+3,y+1,10,3,C.wood2); PX.px(ctx,x+6,y+5,4,3,C.wood2); break;
   }
-  // level pips
   for(let i=0;i<st.lvl;i++) PX.px(ctx,x+1+i*3,y+1,2,2,C.accent);
-  // ready marker
-  if(c.produce && S.day>=st.readyDay) PX.px(ctx,x+TILE-4,y+1,3,3,C.white);
+  if(c.produce && !st.dmg && S.day>=st.readyDay) PX.px(ctx,x+TILE-4,y+1,3,3,C.white);
+  if(st.dmg){ PX.px(ctx,x+2,y+2,12,12,C.danger); PX.px(ctx,x+2,y+7,12,2,C.hud); PX.px(ctx,x+7,y+2,2,12,C.hud); }
 }
-
 function drawSettTile(v,sx,sy){
   switch(v){
-    case 0: PX.px(ctx,sx,sy,TILE,TILE,C.grass);
-            PX.px(ctx,sx+2,sy+3,2,2,C.grass2); PX.px(ctx,sx+10,sy+9,2,2,C.grass2); PX.px(ctx,sx+6,sy+12,2,2,C.grass2); break;
+    case 0: PX.px(ctx,sx,sy,TILE,TILE,C.grass); PX.px(ctx,sx+2,sy+3,2,2,C.grass2); PX.px(ctx,sx+10,sy+9,2,2,C.grass2); PX.px(ctx,sx+6,sy+12,2,2,C.grass2); break;
     case 1: PX.px(ctx,sx,sy,TILE,TILE,C.dirt); PX.px(ctx,sx+3,sy+5,2,2,C.dirt2); PX.px(ctx,sx+9,sy+2,2,2,C.dirt2); break;
     case 2: PX.px(ctx,sx,sy,TILE,TILE,C.water); PX.px(ctx,sx+2,sy+4,5,1,C.water2); PX.px(ctx,sx+8,sy+9,5,1,C.water2); break;
     case 3: PX.px(ctx,sx,sy,TILE,TILE,C.stone2); PX.px(ctx,sx+1,sy+1,6,6,C.stone); PX.px(ctx,sx+9,sy+9,6,6,C.stone); break;
-    case 4: PX.px(ctx,sx,sy,TILE,TILE,C.dirt2); PX.px(ctx,sx+2,sy+1,12,3,C.wood); PX.px(ctx,sx+2,sy+12,12,3,C.wood);
-            PX.px(ctx,sx+3,sy+4,3,8,C.wood2); PX.px(ctx,sx+10,sy+4,3,8,C.wood2); break;
-    case 5: PX.px(ctx,sx,sy,TILE,TILE,C.grass); PX.px(ctx,sx+6,sy+9,4,6,C.wood2);
-            PX.px(ctx,sx+2,sy+1,12,9,C.leafDk); PX.px(ctx,sx+4,sy+3,8,5,C.leaf); break;
+    case 4: PX.px(ctx,sx,sy,TILE,TILE,C.dirt2); PX.px(ctx,sx+2,sy+1,12,3,C.wood); PX.px(ctx,sx+2,sy+12,12,3,C.wood); PX.px(ctx,sx+3,sy+4,3,8,C.wood2); PX.px(ctx,sx+10,sy+4,3,8,C.wood2); break;
+    case 5: PX.px(ctx,sx,sy,TILE,TILE,C.grass); PX.px(ctx,sx+6,sy+9,4,6,C.wood2); PX.px(ctx,sx+2,sy+1,12,9,C.leafDk); PX.px(ctx,sx+4,sy+3,8,5,C.leaf); break;
   }
+}
+function drawTileHighlight(tx,ty){
+  const sx=tx*TILE-camX, sy=ty*TILE-camY;
+  const col = settBuildable(tx,ty)? C.hl : C.hl2;
+  PX.px(ctx,sx+1,sy+1,TILE-2,1,col); PX.px(ctx,sx+1,sy+TILE-2,TILE-2,1,col);
+  PX.px(ctx,sx+1,sy+1,1,TILE-2,col); PX.px(ctx,sx+TILE-2,sy+1,1,TILE-2,col);
 }
 
-/* ------------------------------- HUD ------------------------------------- */
-function drawHUD(){
-  PX.px(ctx,0,0,W,15,C.hud);
-  PX.px(ctx,0,15,W,1,C.hudLn);
-  let x=3;
-  const parts=[["M",S.res.m,C.metal],["F",S.res.f,C.leaf],["W",S.res.w,C.water],["X",S.res.x,C.white]];
-  for(const[lb,val,cl] of parts){
-    PX.px(ctx,x,4,7,7,cl);
-    PX.text(ctx, String(Math.floor(val)), x+9,4,1,C.white);
-    x += 9 + PX.measure(String(Math.floor(val)),1)+8;
-  }
-  PX.textRight(ctx,"DAY "+S.day, W-3, 4, 1, C.accent);
-}
-function drawPrompt(txt){
-  if(!txt) return;
-  const w=PX.measure(txt,1)+8;
-  PX.px(ctx,(W-w)/2|0, H-13, w, 11, C.hud);
-  PX.textCentered(ctx,txt,W/2,H-11,1,C.white);
-}
-function drawToast(){
-  if(toastT<=0) return;
-  const w=PX.measure(toastTxt,1)+8;
-  PX.px(ctx,(W-w)/2|0, H-26, w, 11, C.night);
-  PX.textCentered(ctx,toastTxt,W/2,H-24,1,C.accent);
-}
-
-/* --------------------------- Panels / menus ------------------------------ */
-function panel(x,y,w,h){
-  PX.px(ctx,x,y,w,h,C.hud);
-  PX.px(ctx,x,y,w,1,C.hudLn); PX.px(ctx,x,y+h-1,w,1,C.hudLn);
-  PX.px(ctx,x,y,1,h,C.hudLn); PX.px(ctx,x+w-1,y,1,h,C.hudLn);
-}
-function drawBuildMenu(){
-  const px=18,py=18,pw=W-36,ph=H-30;
-  panel(px,py,pw,ph);
-  PX.textCentered(ctx,"BUILD",W/2,py+4,1,C.accent);
-  const rows=6, top=menu.top;
-  for(let i=0;i<rows;i++){
-    const gi=top+i; if(gi>=CAT_KEYS.length) break;
-    const c=CAT[CAT_KEYS[gi]];
-    const yy=py+16+i*13;
-    const sel=gi===menu.idx;
-    if(sel) PX.px(ctx,px+3,yy-2,pw-6,12,C.night);
-    const cost=costWith(c.cost,0);
-    const aff=canAfford(cost);
-    PX.text(ctx,c.name,px+7,yy,1, sel?C.white:C.dim);
-    PX.textRight(ctx,costStr(cost),px+pw-7,yy,1, aff?C.leaf:C.danger);
-  }
-  const cur=CAT[CAT_KEYS[menu.idx]];
-  PX.px(ctx,px+3,py+ph-13,pw-6,1,C.hudLn);
-  PX.textCentered(ctx,cur.desc,W/2,py+ph-10,1,C.dim);
-  PX.text(ctx,"E BUILD",px+6,py+ph-10,1,C.dim);
-  PX.textRight(ctx,"Q CANCEL",px+pw-6,py+ph-10,1,C.dim);
-}
-function drawStructMenu(){
-  const st=structAt(menu.tx,menu.ty); if(!st){mode="world";return;}
-  const c=CAT[st.k]; const opts=structOpts(st);
-  const pw=120, ph=64, px=(W-pw)/2|0, py=(H-ph)/2|0;
-  panel(px,py,pw,ph);
-  PX.textCentered(ctx,c.name+" L"+st.lvl,W/2,py+5,1,C.accent);
-  if(c.produce){
-    const rdy = S.day>=st.readyDay;
-    PX.textCentered(ctx, rdy?("READY +"+(c.produce.amt*st.lvl)+RES_SHORT[c.produce.r]):"REGROWING", W/2, py+15,1, rdy?C.leaf:C.dim);
-  } else {
-    PX.textCentered(ctx,c.desc,W/2,py+15,1,C.dim);
-  }
-  for(let i=0;i<opts.length;i++){
-    const yy=py+26+i*10; const sel=i===menu.idx;
-    if(sel) PX.px(ctx,px+4,yy-1,pw-8,9,C.night);
-    let label=opts[i];
-    if(opts[i]==="UPGRADE") label="UPGRADE  "+costStr(costWith(c.cost,st.lvl));
-    PX.text(ctx,label,px+8,yy,1,sel?C.white:C.dim);
-  }
-}
-function drawGateMenu(){
-  const px=14,py=17,pw=W-28,ph=H-26;
-  panel(px,py,pw,ph);
-  PX.textCentered(ctx,"SCAVENGE MAP",W/2,py+4,1,C.accent);
-  const avail=S.survivors.filter(s=>s.state==="home");
-  const sv=avail[menu.survPick % avail.length];
-  PX.textCentered(ctx,"GOING: "+sv.name+" ["+SPECS[sv.spec].name+"]  TAB",W/2,py+13,1,C.leaf);
-  const rows=7, top=menu.top;
-  for(let i=0;i<rows;i++){
-    const gi=top+i; if(gi>=LOCS.length) break;
-    const yy=py+24+i*12; const sel=gi===menu.idx;
-    if(sel) PX.px(ctx,px+3,yy-2,pw-6,11,C.night);
-    PX.text(ctx,(gi+1)+". "+LOCS[gi],px+7,yy,1,sel?C.white:C.dim);
-    // danger pips
-    const dg=Math.min(6,2+gi);
-    for(let d=0;d<dg;d++) PX.px(ctx,px+pw-10-d*5,yy,3,7, d<3?C.accent:C.danger);
-  }
-  PX.px(ctx,px+3,py+ph-11,pw-6,1,C.hudLn);
-  PX.text(ctx,"E SEND",px+6,py+ph-9,1,C.dim);
-  PX.textRight(ctx,"Q BACK",px+pw-6,py+ph-9,1,C.dim);
-}
-function drawRoster(){
-  const px=16,py=17,pw=W-32,ph=H-26;
-  panel(px,py,pw,ph);
-  PX.textCentered(ctx,"SURVIVORS  "+S.survivors.length+"/"+capacity(),W/2,py+4,1,C.accent);
-  for(let i=0;i<S.survivors.length && i<8;i++){
-    const s=S.survivors[i]; const yy=py+16+i*12;
-    PX.px(ctx,px+6,yy,7,9, SPECS[s.spec].col);
-    PX.text(ctx,s.name,px+17,yy+1,1,C.white);
-    PX.text(ctx,SPECS[s.spec].name,px+70,yy+1,1,C.dim);
-    let stt = s.state==="home"?"HOME":s.state==="out"?"OUT":("HURT "+Math.max(0,s.recoverDay-S.day)+"D");
-    PX.textRight(ctx,stt,px+pw-7,yy+1,1, s.state==="injured"?C.danger:C.leaf);
-  }
-  PX.textCentered(ctx,"Q CLOSE",W/2,py+ph-9,1,C.dim);
-}
-function drawResult(){
-  const r=menu.result;
-  const pw=150,ph=80,px=(W-pw)/2|0,py=(H-ph)/2|0;
-  panel(px,py,pw,ph);
-  if(r.ok){
-    PX.textCentered(ctx,"SUPPLIES SECURED",W/2,py+8,1,C.leaf);
-    PX.textCentered(ctx,r.name+" RETURNED",W/2,py+20,1,C.white);
-    let line=[]; for(const k of ["m","f","w","x"]) if(r.col[k]) line.push("+"+r.col[k]+RES_SHORT[k]);
-    PX.textCentered(ctx, line.length?line.join("  "):"EMPTY-HANDED", W/2,py+34,1,C.accent);
-    PX.textCentered(ctx,LOCS[r.loc],W/2,py+48,1,C.dim);
-  } else {
-    PX.textCentered(ctx,"CLOSE CALL",W/2,py+8,1,C.danger);
-    PX.textCentered(ctx,r.name+" WAS INJURED",W/2,py+22,1,C.white);
-    PX.textCentered(ctx,"HOME EMPTY-HANDED",W/2,py+34,1,C.dim);
-    PX.textCentered(ctx,"RECOVERS IN "+r.recov+" DAYS",W/2,py+48,1,C.accent);
-  }
-  PX.textCentered(ctx,"E CONTINUE",W/2,py+ph-11,1,C.dim);
-}
-
-/* ============================ Scene drawing ============================= */
+/* ------------------------------- Scenes ---------------------------------- */
 function drawSettlement(){
   follow(S.player, SW, SH);
   const x0=Math.floor(camX/TILE), y0=Math.floor(camY/TILE);
@@ -773,207 +753,313 @@ function drawSettlement(){
     if(x<0||y<0||x>=SW||y>=SH) continue;
     const sx=x*TILE-camX, sy=y*TILE-camY;
     drawSettTile(SETT.tiles[y*SW+x],sx,sy);
-    const st=structAt(x,y);
-    if(st) drawStructTile(sx,sy,st);
+    const st=structAt(x,y); if(st) drawStructTile(sx,sy,st);
   }
-  // idle home survivors
+  // tile highlight on the player's current tile
+  const [ptx,pty]=centerTile(S.player);
+  if(S.phase==="day") drawTileHighlight(ptx,pty);
+  // idle home survivors + a couple of home soldiers
   let yi=0;
-  for(const s of S.survivors){
-    if(s.state!=="home") continue;
-    if(yi>=YARD.length) break;
-    const [tx,ty]=YARD[yi++];
-    const bob = Math.sin((perfNow/500)+tx)*1;
-    drawChar(tx*TILE-camX+3, ty*TILE-camY+3+bob, 0, 0, false, SPECS[s.spec].col, C.wood2, false);
-  }
+  for(const s of homeSurv()){ if(yi>=YARD.length) break; const [tx,ty]=YARD[yi++]; const bob=Math.sin(perfNow/500+tx); drawChar(tx*TILE-camX+3, ty*TILE-camY+3+bob, 0,0,false, SPECS[s.spec].col, C.wood2); }
+  let gi=0;
+  if(S.phase==="day") for(const s of homeSold()){ if(gi>=GUARD.length) break; const [tx,ty]=GUARD[gi++]; drawSoldier(tx*TILE-camX+3, ty*TILE-camY-1, 0); }
   // player
-  const p=S.player;
-  drawChar(p.x-camX, p.y-camY-4, p.dir, p.frame|0, p.moving, C.accent, C.wood2, false);
+  const p=S.player; drawChar(p.x-camX, p.y-camY-4, p.dir, p.frame|0, p.moving, C.accent, C.wood2);
+  // night entities + darkening overlay
+  if(S.phase==="night" && night){
+    for(const s of night.soldiers) drawSoldier(s.x-camX, s.y-camY-4, (s.anim|0));
+    for(const z of night.zombies) drawZombie(z.x-camX, z.y-camY-4, (z.anim|0)&1);
+    ctx.fillStyle="rgba(8,12,30,0.5)"; ctx.fillRect(0,HUD_H,W,H-HUD_H);   // flat night dim
+    // a few stars
+    ctx.fillStyle=C.star;
+    for(let i=0;i<14;i++){ const sx=(i*53+17)%W, sy=HUD_H+((i*29+5)%40); ctx.fillRect(sx,sy,1,1); }
+  }
 }
-
 function drawScavenge(){
   follow(scav.surv, scav.map.w, scav.map.h);
   const mp=scav.map;
   const x0=Math.floor(camX/TILE), y0=Math.floor(camY/TILE);
   for(let y=y0;y<=y0+H/TILE+1;y++) for(let x=x0;x<=x0+W/TILE+1;x++){
     if(x<0||y<0||x>=mp.w||y>=mp.h) continue;
-    const sx=x*TILE-camX, sy=y*TILE-camY;
-    const v=mp.tiles[y*mp.w+x];
+    const sx=x*TILE-camX, sy=y*TILE-camY; const v=mp.tiles[y*mp.w+x];
     if(v===1){ PX.px(ctx,sx,sy,TILE,TILE,C.stone2); PX.px(ctx,sx+1,sy+1,6,6,C.stone); PX.px(ctx,sx+9,sy+9,6,6,C.stone); }
     else if(v===2){ PX.px(ctx,sx,sy,TILE,TILE,C.leafDk); PX.px(ctx,sx+3,sy+2,10,12,C.leaf); PX.text(ctx,"E",sx+6,sy+5,1,C.white); }
-    else { PX.px(ctx,sx,sy,TILE,TILE,C.night); PX.px(ctx,sx+3,sy+3,2,2,"#182611"); PX.px(ctx,sx+10,sy+10,2,2,"#1a2913"); }
+    else { PX.px(ctx,sx,sy,TILE,TILE,C.night); PX.px(ctx,sx+3,sy+3,2,2,"#1a2913"); PX.px(ctx,sx+10,sy+10,2,2,"#1a2913"); }
   }
-  // sight cones (flat, low alpha — allowed)
   for(const e of scav.inf){
     const tiles=coneTiles(e.tx,e.ty,e.dir,scav.range);
-    ctx.globalAlpha = e.chase>0 ? 0.28 : 0.14;
-    ctx.fillStyle = C.danger;
+    ctx.globalAlpha = e.chase>0 ? 0.30 : 0.15; ctx.fillStyle=C.danger;
     for(const key of tiles){ const[tx,ty]=key.split(",").map(Number); ctx.fillRect(tx*TILE-camX,ty*TILE-camY,TILE,TILE); }
     ctx.globalAlpha=1;
   }
-  // loot
-  for(const l of scav.loot){ if(l.taken) continue;
-    const sx=l.x*TILE-camX, sy=l.y*TILE-camY;
-    PX.px(ctx,sx+4,sy+5,8,7,C.wood2); PX.px(ctx,sx+4,sy+5,8,2,C.accent); PX.px(ctx,sx+7,sy+7,2,4,C.accent);
+  for(const l of scav.loot){ if(l.taken) continue; const sx=l.x*TILE-camX, sy=l.y*TILE-camY; PX.px(ctx,sx+4,sy+5,8,7,C.wood2); PX.px(ctx,sx+4,sy+5,8,2,C.accent); PX.px(ctx,sx+7,sy+7,2,4,C.accent); }
+  for(const e of scav.inf) drawZombie(e.x-camX, e.y-camY-4, ((perfNow/240)|0)&1);
+  const sv=scav.surv; const so=S.survivors.find(s=>s.id===S.run.survId);
+  drawChar(sv.x-camX, sv.y-camY-4, sv.dir, sv.frame|0, sv.moving, so?SPECS[so.spec].col:C.accent, C.white);
+}
+
+/* ------------------------------- HUD ------------------------------------- */
+function drawHUD(){
+  PX.px(ctx,0,0,W,HUD_H,C.hud); PX.px(ctx,0,HUD_H,W,1,C.hudLn);
+  // resources with colored icon + letter + value
+  let x=3;
+  for(const r of ["m","f","w","x"]){
+    PX.px(ctx,x,2,6,7,RES_COL[r]); x+=8;
+    PX.text(ctx,RES_LET[r],x,2,1,C.dim); x+=PX.measure(RES_LET[r],1)+2;
+    const val=String(Math.floor(S.res[r])); PX.text(ctx,val,x,2,1,C.white); x+=PX.measure(val,1)+8;
   }
-  // infected
-  for(const e of scav.inf) drawChar(e.x-camX, e.y-camY-4, e.dir, (perfNow/150)|0, true, null,null,true);
-  // survivor
-  const sv=scav.surv;
-  const survObj=S.survivors.find(s=>s.id===S.run.survId);
-  const col = survObj? SPECS[survObj.spec].col : C.accent;
-  drawChar(sv.x-camX, sv.y-camY-4, sv.dir, sv.frame|0, sv.moving, col, C.white, false);
+  PX.textRight(ctx,"DAY "+S.day, W-3, 2, 1, C.accent);
+  // second line: timer bar + counts + help
+  const by=11;
+  if(S.phase==="day"){
+    const frac=Math.max(0,Math.min(1,S.dayTimer/DAY_SECONDS));
+    PX.text(ctx,"NIGHT IN",3,by,1,C.dim);
+    const bx=3+PX.measure("NIGHT IN",1)+3, bw=54;
+    PX.px(ctx,bx,by,bw,6,C.hudLn); PX.px(ctx,bx+1,by+1,Math.round((bw-2)*frac),4,C.accent);
+    PX.text(ctx,Math.ceil(DAY_SECONDS-S.dayTimer)+"S",bx+bw+3,by,1,C.dim);
+  } else {
+    PX.text(ctx,"NIGHT - DEFEND!",3,by,1,C.danger);
+    if(night) PX.text(ctx,"Z:"+night.zombies.length,3+PX.measure("NIGHT - DEFEND!",1)+6,by,1,C.dim);
+  }
+  const info="SURV:"+homeSurv().length+"/"+capacity()+"  SOLD:"+homeSold().length+"/"+soldierCap()+"  H=HELP";
+  PX.textRight(ctx,info,W-3,by,1,C.dim);
+}
+function drawPrompt(txt){ if(!txt) return; const w=PX.measure(txt,1)+8; PX.px(ctx,(W-w)/2|0, H-13, w, 11, C.hud); PX.textCentered(ctx,txt,W/2,H-11,1,C.white); }
+function drawToast(){ if(toastT<=0) return; const w=PX.measure(toastTxt,1)+8; PX.px(ctx,(W-w)/2|0, H-26, w, 11, C.night); PX.textCentered(ctx,toastTxt,W/2,H-24,1,C.accent); }
+
+/* --------------------------- Panels / menus ------------------------------ */
+function panel(x,y,w,h){ PX.px(ctx,x,y,w,h,C.hud); PX.px(ctx,x,y,w,1,C.hudLn); PX.px(ctx,x,y+h-1,w,1,C.hudLn); PX.px(ctx,x,y,1,h,C.hudLn); PX.px(ctx,x+w-1,y,1,h,C.hudLn); }
+function drawBuildMenu(){
+  const px=20,py=22,pw=W-40,ph=H-40; panel(px,py,pw,ph);
+  PX.textCentered(ctx,"BUILD",W/2,py+5,1,C.accent);
+  const rows=7, top=menu.top;
+  for(let i=0;i<rows;i++){
+    const gi=top+i; if(gi>=CAT_KEYS.length) break;
+    const c=CAT[CAT_KEYS[gi]]; const yy=py+18+i*15; const sel=gi===menu.idx;
+    if(sel) PX.px(ctx,px+3,yy-3,pw-6,14,C.hudLn);
+    const cost=costWith(c.cost,0); const aff=canAfford(cost);
+    PX.text(ctx,c.name,px+8,yy,1, sel?C.white:C.dim);
+    PX.textRight(ctx,costStr(cost),px+pw-8,yy,1, aff?C.leaf:C.danger);
+  }
+  PX.px(ctx,px+3,py+ph-14,pw-6,1,C.hudLn);
+  PX.textCentered(ctx,CAT[CAT_KEYS[menu.idx]].desc,W/2,py+ph-11,1,C.dim);
+  PX.text(ctx,"E BUILD",px+6,py+ph-11,1,C.dim);
+  PX.textRight(ctx,"Q CANCEL",px+pw-6,py+ph-11,1,C.dim);
+}
+function drawStructMenu(){
+  const st=structAt(menu.tx,menu.ty); if(!st){mode="world";return;}
+  const c=CAT[st.k]; const opts=structOpts(st);
+  const pw=150, ph=76, px=(W-pw)/2|0, py=(H-ph)/2|0; panel(px,py,pw,ph);
+  PX.textCentered(ctx,c.name+" L"+st.lvl+(st.dmg?" (DAMAGED)":""),W/2,py+6,1, st.dmg?C.danger:C.accent);
+  if(st.dmg) PX.textCentered(ctx,"REPAIR TO RESTORE",W/2,py+17,1,C.dim);
+  else if(c.produce){ const rdy=S.day>=st.readyDay; PX.textCentered(ctx, rdy?("READY +"+(c.produce.amt*st.lvl)+RES_CLET[c.produce.r]):"REGROWING TILL NEXT DAY", W/2, py+17,1, rdy?C.leaf:C.dim); }
+  else PX.textCentered(ctx,c.desc,W/2,py+17,1,C.dim);
+  for(let i=0;i<opts.length;i++){
+    const yy=py+30+i*11; const sel=i===menu.idx;
+    if(sel) PX.px(ctx,px+5,yy-1,pw-10,10,C.hudLn);
+    let label=opts[i];
+    if(opts[i]==="UPGRADE") label="UPGRADE  "+costStr(costWith(c.cost,st.lvl));
+    else if(opts[i]==="TRAIN SOLDIER") label="TRAIN SOLDIER  30M 10F";
+    else if(opts[i]==="REPAIR") label="REPAIR  "+Math.max(4,Math.round((c.cost.m||10)*0.5))+"M";
+    PX.text(ctx,label,px+10,yy,1,sel?C.white:C.dim);
+  }
+}
+function drawGateMenu(){
+  const px=16,py=22,pw=W-32,ph=H-40; panel(px,py,pw,ph);
+  PX.textCentered(ctx,"SCAVENGE MAP",W/2,py+5,1,C.accent);
+  const avail=homeSurv(); const sv=avail[menu.survPick % avail.length];
+  PX.textCentered(ctx,"GOING: "+sv.name+" ["+SPECS[sv.spec].name+"]   TAB=SWAP",W/2,py+15,1,C.leaf);
+  const rows=8, top=menu.top;
+  for(let i=0;i<rows;i++){
+    const gi=top+i; if(gi>=LOCS.length) break;
+    const yy=py+27+i*13; const sel=gi===menu.idx;
+    if(sel) PX.px(ctx,px+3,yy-2,pw-6,12,C.hudLn);
+    PX.text(ctx,(gi+1)+". "+LOCS[gi],px+8,yy,1,sel?C.white:C.dim);
+    const dg=Math.min(6,2+gi);
+    for(let d=0;d<dg;d++) PX.px(ctx,px+pw-12-d*6,yy,4,7, d<3?C.accent:C.danger);
+  }
+  PX.px(ctx,px+3,py+ph-13,pw-6,1,C.hudLn);
+  PX.text(ctx,"E SEND (COSTS A DAY)",px+6,py+ph-11,1,C.dim);
+  PX.textRight(ctx,"Q BACK",px+pw-6,py+ph-11,1,C.dim);
+}
+function drawRoster(){
+  const px=16,py=20,pw=W-32,ph=H-34; panel(px,py,pw,ph);
+  PX.textCentered(ctx,"ROSTER",W/2,py+5,1,C.accent);
+  const list=allMembers();
+  const rows=Math.min(list.length,8);
+  for(let i=0;i<rows;i++){
+    const m=list[i]; const isSold=S.soldiers.includes(m); const yy=py+18+i*13; const sel=i===menu.idx;
+    if(sel) PX.px(ctx,px+3,yy-2,pw-6,12,C.hudLn);
+    PX.px(ctx,px+7,yy,7,9, isSold?C.soldier:SPECS[m.spec].col);
+    PX.text(ctx,m.name,px+18,yy+1,1,C.white);
+    PX.text(ctx, isSold?"SOLDIER":SPECS[m.spec].name, px+78,yy+1,1,C.dim);
+    let stt = m.state==="home"?"OK": (m.state==="out"?"OUT":("HURT "+Math.max(0,m.recoverDay-S.day)+"D"));
+    PX.textRight(ctx,stt,px+pw-8,yy+1,1, m.state==="home"?C.leaf:(m.state==="out"?C.dim:C.danger));
+  }
+  PX.px(ctx,px+3,py+ph-14,pw-6,1,C.hudLn);
+  PX.textCentered(ctx,"F=FEED("+FEED_COST+"F -1DAY)   M=MEDS("+MED_COST+" HEAL)   Q CLOSE",W/2,py+ph-11,1,C.dim);
+}
+function drawResult(){
+  const r=menu.result; const pw=170,ph=86,px=(W-pw)/2|0,py=(H-ph)/2|0; panel(px,py,pw,ph);
+  if(r.ok){
+    PX.textCentered(ctx,"SUPPLIES SECURED",W/2,py+9,1,C.leaf);
+    PX.textCentered(ctx,r.name+" RETURNED",W/2,py+22,1,C.white);
+    let line=[]; for(const k of ["m","f","w","x"]) if(r.col[k]) line.push("+"+r.col[k]+RES_CLET[k]);
+    PX.textCentered(ctx, line.length?line.join("  "):"EMPTY-HANDED", W/2,py+36,1,C.accent);
+    PX.textCentered(ctx,LOCS[r.loc],W/2,py+50,1,C.dim);
+  } else {
+    PX.textCentered(ctx,"CLOSE CALL",W/2,py+9,1,C.danger);
+    PX.textCentered(ctx,r.name+" WAS INJURED",W/2,py+24,1,C.white);
+    PX.textCentered(ctx,"HOME EMPTY-HANDED",W/2,py+36,1,C.dim);
+    PX.textCentered(ctx,"RECOVERS IN "+r.recov+" DAYS",W/2,py+50,1,C.accent);
+  }
+  PX.textCentered(ctx,"DUSK FALLS - E CONTINUE",W/2,py+ph-12,1,C.dim);
+}
+function drawSummary(){
+  const s=menu.summary; const pw=190,ph=100,px=(W-pw)/2|0,py=(H-ph)/2|0; panel(px,py,pw,ph);
+  PX.textCentered(ctx,"DAWN - DAY "+(S.day+1),W/2,py+9,1,C.accent);
+  PX.textCentered(ctx,"ZOMBIES REPELLED: "+s.repelled,W/2,py+24,1,C.leaf);
+  PX.textCentered(ctx, s.damaged.length? ("DAMAGED: "+s.damaged.slice(0,3).join(", ")) : "NO STRUCTURES LOST", W/2,py+37,1, s.damaged.length?C.danger:C.dim);
+  PX.textCentered(ctx, s.stolen? ("STOLEN: "+s.stolen+"M") : "NOTHING STOLEN", W/2,py+50,1, s.stolen?C.danger:C.dim);
+  PX.textCentered(ctx, s.wounded.length? ("WOUNDED: "+s.wounded.join(", ")) : "ALL SOLDIERS FINE", W/2,py+63,1, s.wounded.length?C.danger:C.dim);
+  PX.textCentered(ctx,"REPAIR DAMAGE WITH MATERIALS",W/2,py+77,1,C.dim);
+  PX.textCentered(ctx,"E CONTINUE",W/2,py+ph-12,1,C.white);
+}
+
+/* ------------------------------ Tutorial --------------------------------- */
+const TUT=[
+  { t:"WELCOME TO GREENHAVEN", l:"Rebuild a safe haven after the collapse. You can never lose here - survivors and soldiers are never killed, only hurt. Just grow stronger." },
+  { t:"MOVING & BUILDING", l:"Move with WASD or arrow keys. The bright outline marks the tile you stand on. Stand on empty ground and press E to open the BUILD menu and place a structure." },
+  { t:"COLLECTING", l:"Producers show a white dot when READY. Stand on one and press E, then COLLECT to gather. Press E on any building to UPGRADE it too." },
+  { t:"RESOURCES", l:"M materials, F food, W water, MED medicine. Harvesting food from gardens/farms SPENDS water - keep water flowing. Storage raises your limit." },
+  { t:"DAY & NIGHT", l:"The NIGHT IN bar fills as you play. When it empties, night falls and zombies attack your structures. Walls and fences block and slow them - build defenses!" },
+  { t:"SOLDIERS", l:"Build a BARRACKS, then press E on it to TRAIN SOLDIER (costs M+F). Soldiers auto-fight zombies at night. Wounded soldiers recover over a few days." },
+  { t:"SCAVENGING", l:"Walk to the GATE and press E to send a survivor out (this uses up the day). Grab loot while avoiding the red zombie sight cones. Reach the EXIT to return." },
+  { t:"HEALING & HELP", l:"Open ROSTER with R. Press F to FEED an injured member (speeds healing) or M to use MEDS (instant heal). Press H any time to reopen this help. Good luck!" },
+];
+function wrapText(str, scale, maxW){
+  const words=String(str).split(" "); const lines=[]; let cur="";
+  for(const w of words){ const t=cur?cur+" "+w:w; if(PX.measure(t,scale)>maxW && cur){ lines.push(cur); cur=w; } else cur=t; }
+  if(cur) lines.push(cur); return lines;
+}
+function drawTutorial(){
+  const pw=W-36, ph=H-44, px=18, py=22; panel(px,py,pw,ph);
+  const pg=TUT[tut.page];
+  PX.textCentered(ctx,pg.t,W/2,py+8,1,C.accent);
+  PX.textCentered(ctx,"("+(tut.page+1)+"/"+TUT.length+")",W/2,py+18,1,C.dim);
+  const lines=wrapText(pg.l,1,pw-24);
+  for(let i=0;i<lines.length;i++) PX.textCentered(ctx,lines[i],W/2,py+34+i*10,1,C.white);
+  PX.px(ctx,px+3,py+ph-14,pw-6,1,C.hudLn);
+  PX.text(ctx, tut.page>0?"< A BACK":"", px+8, py+ph-11,1,C.dim);
+  PX.textCentered(ctx, tut.page<TUT.length-1?"E NEXT >":"E DONE", W/2, py+ph-11,1,C.white);
+  PX.textRight(ctx,"Q SKIP",px+pw-8,py+ph-11,1,C.dim);
 }
 
 /* =============================== Update ================================= */
-let perfNow=0, last=0;
 function updateWorld(dt,now){
-  const p=S.player;
-  const [dx,dy]=axis();
-  const speed = 78*dt;
-  let mvx=dx*speed, mvy=dy*speed;
+  const p=S.player; const [dx,dy]=axis();
+  const speed=80*dt; let mvx=dx*speed, mvy=dy*speed;
   if(dx&&dy){ mvx*=0.7071; mvy*=0.7071; }
-  const moved = moveEnt(p, mvx, mvy, settSolid);
-  p.moving = (dx||dy)?true:false;
+  moveEnt(p, mvx, mvy, settSolid);
+  p.moving=(dx||dy)?true:false;
   if(dx>0)p.dir=3; else if(dx<0)p.dir=2; else if(dy<0)p.dir=1; else if(dy) p.dir=0;
-  if(p.moving){ p.animT=(p.animT||0)+dt*8; p.frame=Math.floor(p.animT)%2; persistMove(now); }
-  else p.frame=0;
+  if(p.moving){ p.animT=(p.animT||0)+dt*8; p.frame=Math.floor(p.animT)%2; persistMove(now); } else p.frame=0;
 }
 function updateScavenge(dt,now){
-  const sv=scav.surv;
-  const survObj=S.survivors.find(s=>s.id===S.run.survId);
-  const [dx,dy]=axis();
-  let speed = 82*dt;
-  if(survObj && survObj.spec==="scavenger") speed*=1.18;
-  let mvx=dx*speed, mvy=dy*speed;
-  if(dx&&dy){ mvx*=0.7071; mvy*=0.7071; }
+  const sv=scav.surv; const so=S.survivors.find(s=>s.id===S.run.survId);
+  const [dx,dy]=axis(); let speed=84*dt; if(so&&so.spec==="scavenger") speed*=1.18;
+  let mvx=dx*speed, mvy=dy*speed; if(dx&&dy){ mvx*=0.7071; mvy*=0.7071; }
   moveEnt(sv, mvx, mvy, scavSolid);
   sv.moving=(dx||dy)?true:false;
   if(dx>0)sv.dir=3; else if(dx<0)sv.dir=2; else if(dy<0)sv.dir=1; else if(dy) sv.dir=0;
   if(sv.moving){ sv.animT+=dt*8; sv.frame=Math.floor(sv.animT)%2; }
   const [stx,sty]=centerTile(sv);
-
-  // loot pickup
   for(const l of scav.loot){
     if(!l.taken && l.x===stx && l.y===sty){
       l.taken=true; S.run.taken++;
-      const tier=scav.tier;
-      // random supply bundle scaled by tier
-      const roll=Math.random();
-      let r = roll<0.5?"m": roll<0.72?"f": roll<0.9?"w":"x";
+      const tier=scav.tier; const roll=Math.random();
+      const r = roll<0.5?"m": roll<0.72?"f": roll<0.9?"w":"x";
       const amt = (r==="x"? (1+Math.floor(tier/3)) : (6+tier*2+Math.floor(Math.random()*6)));
-      S.run.collected[r]+=amt;
-      toast("GRABBED +"+amt+RES_SHORT[r]);
-      persist();
+      S.run.collected[r]+=amt; toast("GRABBED +"+amt+RES_CLET[r]); persist();
       if(scav.loot.every(x=>x.taken)){ endRunSuccess(); return; }
     }
   }
-  // exit
-  if(scav.map.tiles[sty*scav.map.w+stx]===2 && S.run.taken>0){ endRunSuccess(); return; }
-  if(scav.map.tiles[sty*scav.map.w+stx]===2 && S.run.taken===0){
-    // standing on exit with nothing — allow leaving empty (safe recall)
-    endRunSuccess(); return;
-  }
-
-  // infected update
+  if(scav.map.tiles[sty*scav.map.w+stx]===2){ endRunSuccess(); return; }
   let anyChase=false;
   for(const e of scav.inf){
-    // aligned to tile center?
     const cx=e.tx*TILE+3, cy=e.ty*TILE+3;
-    const at = Math.abs(e.x-cx)<0.8 && Math.abs(e.y-cy)<0.8;
-    // sight
-    const seen = coneTiles(e.tx,e.ty,e.dir,scav.range).includes(stx+","+sty);
+    const at=Math.abs(e.x-cx)<0.8 && Math.abs(e.y-cy)<0.8;
+    const seen=coneTiles(e.tx,e.ty,e.dir,scav.range).includes(stx+","+sty);
     if(seen) e.chase=1.6; else if(e.chase>0) e.chase=Math.max(0,e.chase-dt);
     if(e.chase>0) anyChase=true;
-    // caught: point-blank in cone, or chaser reaches you
     if(seen && Math.abs(e.tx-stx)+Math.abs(e.ty-sty)<=1){ endRunCaught(); return; }
-    const pdist = Math.hypot(e.x-sv.x, e.y-sv.y);
-    if(e.chase>0 && pdist<10){ endRunCaught(); return; }
-
+    if(e.chase>0 && Math.hypot(e.x-sv.x,e.y-sv.y)<10){ endRunCaught(); return; }
     if(at){
-      e.x=cx; e.y=cy;
-      let dirs=[[0,1],[0,-1],[-1,0],[1,0]];
-      let best=null;
-      if(e.chase>0){
-        // greedy toward survivor
-        let bd=1e9;
-        for(let i=0;i<4;i++){ const nx=e.tx+dirs[i][0], ny=e.ty+dirs[i][1];
-          if(scavSolid(nx,ny)) continue;
-          const d=Math.abs(nx-stx)+Math.abs(ny-sty);
-          if(d<bd){ bd=d; best=i; } }
-      }
-      if(best===null){
-        // continue forward, else random valid turn
-        const fwd=[[0,1],[0,-1],[-1,0],[1,0]][e.dir];
-        if(!scavSolid(e.tx+fwd[0],e.ty+fwd[1]) && Math.random()>0.15) best=e.dir;
-        else { const opts=[]; for(let i=0;i<4;i++){ if(!scavSolid(e.tx+dirs[i][0],e.ty+dirs[i][1])) opts.push(i);} best= opts.length? opts[(Math.random()*opts.length)|0] : e.dir; }
-      }
-      e.dir=best;
-      e.tx+=dirs[best][0]; e.ty+=dirs[best][1];
+      e.x=cx; e.y=cy; const dirs=[[0,1],[0,-1],[-1,0],[1,0]]; let best=null;
+      if(e.chase>0){ let bd=1e9; for(let i=0;i<4;i++){ const nx=e.tx+dirs[i][0], ny=e.ty+dirs[i][1]; if(scavSolid(nx,ny)) continue; const d=Math.abs(nx-stx)+Math.abs(ny-sty); if(d<bd){ bd=d; best=i; } } }
+      if(best===null){ const fwd=dirs[e.dir]; if(!scavSolid(e.tx+fwd[0],e.ty+fwd[1]) && Math.random()>0.15) best=e.dir; else { const opts=[]; for(let i=0;i<4;i++){ if(!scavSolid(e.tx+dirs[i][0],e.ty+dirs[i][1])) opts.push(i);} best=opts.length?opts[(Math.random()*opts.length)|0]:e.dir; } }
+      e.dir=best; e.tx+=dirs[best][0]; e.ty+=dirs[best][1];
     } else {
-      const tx=e.tx*TILE+3, ty=e.ty*TILE+3;
-      const sp=(e.chase>0?52:34)*dt;
-      e.x += Math.sign(tx-e.x)*Math.min(sp,Math.abs(tx-e.x));
-      e.y += Math.sign(ty-e.y)*Math.min(sp,Math.abs(ty-e.y));
+      const tx=e.tx*TILE+3, ty=e.ty*TILE+3; const sp=(e.chase>0?52:34)*dt;
+      e.x+=Math.sign(tx-e.x)*Math.min(sp,Math.abs(tx-e.x)); e.y+=Math.sign(ty-e.y)*Math.min(sp,Math.abs(ty-e.y));
     }
   }
   S.run.spotted=anyChase;
-  // save survivor pos each step of the run (throttled)
-  scav.surv._sx=sv.x; scav.surv._sy=sv.y;
-  persistScav(now);
-}
-let lastScavSave=0;
-function persistScav(now){
-  if(now-lastScavSave>300){
-    lastScavSave=now;
-    S.run.sx=scav.surv.x; S.run.sy=scav.surv.y;
-    persist();
-  }
 }
 
-/* =============================== Prompts ================================ */
+/* ================================ Prompts =============================== */
 function worldPrompt(){
+  if(S.phase==="night") return "NIGHT - SOLDIERS & WALLS DEFEND   H=HELP";
   const [tx,ty]=centerTile(S.player);
-  if(SETT.tiles[ty*SW+tx]===4) return "E: SEND SCAVENGER";
+  if(SETT.tiles[ty*SW+tx]===4) return "E: SEND SCAVENGER (COSTS A DAY)";
   const st=structAt(tx,ty);
-  if(st){ const c=CAT[st.k]; if(c.produce && S.day>=st.readyDay) return "E: COLLECT "+c.name; return "E: "+c.name; }
-  if(settBuildable(tx,ty)) return "E: BUILD    R: SURVIVORS";
-  return "WASD MOVE   R: SURVIVORS";
+  if(st){ const c=CAT[st.k]; if(st.dmg) return "E: REPAIR "+c.name; if(c.produce && S.day>=st.readyDay) return "E: COLLECT "+c.name; return "E: "+c.name; }
+  if(settBuildable(tx,ty)) return "E: BUILD    R: ROSTER    H: HELP";
+  return "WASD MOVE   R: ROSTER   H: HELP";
 }
 
 /* ================================ Loop ================================= */
 function frame(ts){
-  const now=ts; perfNow=ts;
-  let dt=(now-last)/1000; if(dt>0.05)dt=0.05; last=now;
+  perfNow=ts; let dt=(ts-last)/1000; if(dt>0.05)dt=0.05; last=ts;
   if(toastT>0) toastT-=dt;
 
   ctx.clearRect(0,0,W,H);
 
-  if(mode==="scavenge" && scav){ updateScavenge(dt,now); }
-  else if(mode==="world"){ updateWorld(dt,now); }
-
-  // draw scene underneath menus
-  if(mode==="scavenge" && scav){ drawScavenge(); }
-  else { drawSettlement(); }
-
-  // overlays
-  drawHUD();
-  if(mode==="world"){ drawPrompt(worldPrompt()); }
-  else if(mode==="scavenge"){
-    const r=S.run;
-    drawPrompt("LOOT "+r.taken+"/"+r.total+"   "+(r.spotted?"! SPOTTED !":"REACH EXIT / GRAB LOOT")+"   Q RECALL");
+  // --- simulation ---
+  if(mode==="scavenge" && scav){ updateScavenge(dt,ts); }
+  else if(mode==="world"){
+    updateWorld(dt,ts);
+    if(S.phase==="day"){
+      S.dayTimer += dt;
+      saveAccum += dt;
+      if(saveAccum>1.2){ saveAccum=0; persist(); }
+      if(S.dayTimer>=DAY_SECONDS) startNight();
+    } else if(S.phase==="night" && night){
+      updateNight(dt);
+    }
   }
+
+  // --- draw scene ---
+  if(mode==="scavenge" && scav) drawScavenge(); else drawSettlement();
+
+  // --- overlays ---
+  drawHUD();
+  if(mode==="world") drawPrompt(worldPrompt());
+  else if(mode==="scavenge"){ const r=S.run; drawPrompt("LOOT "+r.taken+"/"+r.total+"   "+(r.spotted?"! SPOTTED !":"REACH EXIT / GRAB LOOT")+"   Q RECALL"); }
   else if(mode==="build") drawBuildMenu();
   else if(mode==="struct") drawStructMenu();
   else if(mode==="gate") drawGateMenu();
   else if(mode==="roster") drawRoster();
   else if(mode==="result") drawResult();
+  else if(mode==="summary") drawSummary();
+  else if(mode==="tutorial") drawTutorial();
 
   drawToast();
   requestAnimationFrame(frame);
 }
 
-/* Intro toast on first ever load */
-if(!S.seenIntro){ toast("WELCOME TO GREENHAVEN"); S.seenIntro=true; persist(); }
+/* First-play tutorial */
+if(!S.seenTutorial){ mode="tutorial"; tut.page=0; }
 requestAnimationFrame(frame);
 </script>
 </body>
