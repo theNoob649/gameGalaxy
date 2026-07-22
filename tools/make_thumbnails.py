@@ -853,6 +853,36 @@ async def play_slot_machine(page):
     await asyncio.sleep(0.1)
 
 
+async def play_repair_shop(page):
+    # Canvas game: click through to a representative gameplay frame.
+    cv = await page.query_selector("#cv")
+    box = await cv.bounding_box()
+    # A couple of clicks to advance past any intro / take a job.
+    for fx, fy in [(0.5, 0.85), (0.5, 0.5)]:
+        await page.mouse.click(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+        await asyncio.sleep(0.3)
+
+
+async def play_greenhaven(page):
+    # Tile-grid walker: nudge the character so the walk animation shows.
+    await page.click("#cv")
+    for key in ["KeyD", "KeyD", "KeyS"]:
+        await page.keyboard.down(key)
+        await asyncio.sleep(0.18)
+        await page.keyboard.up(key)
+    await asyncio.sleep(0.2)
+
+
+async def play_deep_harbor(page):
+    # Side-on walker: walk right along the docks a little for a lively frame.
+    await page.click("#cv")
+    for key in ["KeyD", "KeyD", "ArrowRight"]:
+        await page.keyboard.down(key)
+        await asyncio.sleep(0.2)
+        await page.keyboard.up(key)
+    await asyncio.sleep(0.2)
+
+
 # Map slug -> (selector_to_screenshot, action_fn)
 PLAYBOOKS = {
     "snake":               { "selector": "#cv",            "action": play_snake },
@@ -899,6 +929,10 @@ PLAYBOOKS = {
     "asteroid-runner":     { "selector": "#cv",            "action": play_asteroid_runner },
     "higher-lower":        { "selector": ".hl-table",      "action": play_higher_lower },
     "mastermind":          { "selector": ".mm-stage",      "action": play_mastermind },
+    # cozy persistent pixel games
+    "repair-shop":         { "selector": "#cv",            "action": play_repair_shop },
+    "greenhaven":          { "selector": "#cv",            "action": play_greenhaven },
+    "deep-harbor":         { "selector": "#cv",            "action": play_deep_harbor },
     # chrome-dino is an external embed, no playbook
 }
 

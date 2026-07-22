@@ -1,0 +1,1031 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deep Harbor</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Fixed internal resolution (240x135) scaled up nearest-neighbor. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 720px;
+    max-width: 96vw;
+    height: auto;         /* preserve the canvas 16:9 intrinsic ratio */
+    background: #16324f;
+  }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="240" height="135"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* =========================================================================
+   DEEP HARBOR  -  a persistent side-on fishing & town-restoration game.
+   Single self-contained file. No fail state, no timers, no offline progress.
+   ========================================================================= */
+
+const SLUG = "deep-harbor";
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;     // internal resolution 240 x 135
+
+/* ---- Limited COOL palette (world scene ~16 core colours) -------------- */
+const SKY1="#1e3a5f", SKY2="#2b5378", SKY3="#46708f";
+const SEA1="#16324f", SEA2="#1f4767", SEA3="#2e6187", SEAD="#0e2338";
+const WD1="#3d2b1a", WD2="#5c4026", WD3="#7d5a34", WD4="#a67c48";
+const STONE="#58606e", STONEL="#8b93a1";
+const SHADOW="#0a1622", RUIN="#232c3e";
+const ACC="#f0a848", ACC2="#ffd27a";           // warm UI / character accent
+const TEXT="#e6edf5", DIM="#8095ad", INK="#101826";
+const PANEL="#12233c", PANEL2="#1c3252", BORDER="#33507a";
+
+/* Small fish accent sub-palette (reused across species for cohesion) */
+const fSilver="#c4ccd6",fGrey="#8a95a5",fSteel="#4a7ba5",fTeal="#2f9e8f",
+      fSea="#3a6ea5",fGold="#e2b24a",fCoral="#e07a4a",fRust="#b5532f",
+      fPurple="#7a5aa8",fPale="#a8d0d8",fGreen="#4a9d5a",fOlive="#6a8a4a",
+      fPink="#e08aa8",fCyan="#5ac8d8",fMag="#b04a8a",fLime="#9ad04a",
+      fRed="#d0503a",fBlue="#6aa8d8",fInk="#1a2230",fWhite="#e8eef5";
+
+/* ---- World geometry --------------------------------------------------- */
+const ZONE_W = 230;
+const N_LOC  = 6;
+const WORLD_W = ZONE_W * N_LOC;               // 1380
+const DECK_Y = 86;                            // top of dock planks (feet line)
+const SPOT_X = i => 115 + i * ZONE_W;         // fishing-spot x per location
+
+const LOC_NAMES = ["SHALLOWS","HARBOR MOUTH","KELP FOREST","OPEN SEA","DEEP TRENCH","AQUARIUM POOL"];
+
+/* ---- Rods ------------------------------------------------------------- */
+const RODS = [
+  { n:"OLD ROD",    zb:0,  te:0.00 },
+  { n:"STURDY ROD", zb:8,  te:0.16 },
+  { n:"PRO ROD",    zb:16, te:0.30 },
+  { n:"MASTER ROD", zb:26, te:0.45 },
+];
+
+/* ---- Restoration projects -------------------------------------------- */
+const PROJECTS = [
+  { key:"lighthouse", name:"LIGHTHOUSE", cost:60,   unlockLoc:1,               bx:40,   desc:"UNLOCKS HARBOR MOUTH" },
+  { key:"bait",       name:"BAIT SHOP",  cost:150,  unlockRod:1,               bx:300,  desc:"UNLOCKS STURDY ROD" },
+  { key:"market",     name:"FISH MARKET",cost:340,  unlockLoc:2, market:true,  bx:470,  desc:"KELP FOREST +BETTER PRICES" },
+  { key:"boat",       name:"BOAT SHOP",  cost:720,  unlockLoc:3, unlockRod:2,  bx:730,  desc:"OPEN SEA +PRO ROD" },
+  { key:"deep",       name:"DEEP DOCK",  cost:1400, unlockLoc:4,               bx:1000, desc:"UNLOCKS DEEP TRENCH" },
+  { key:"aquarium",   name:"AQUARIUM",   cost:2800, unlockLoc:5, unlockRod:3,  bx:1235, desc:"AQUARIUM POOL +MASTER ROD" },
+];
+
+/* ---- Fish species (60: 10 per location). sh = sprite shape ----------- */
+const FISH = [
+  // 0  SHALLOWS
+  {L:0,n:"MINNOW",   r:1,s0:4, s1:9,  c1:fSilver,c2:fSteel, sh:0},
+  {L:0,n:"PERCH",    r:1,s0:8, s1:18, c1:fOlive, c2:fGold,  sh:0},
+  {L:0,n:"SUNFISH",  r:1,s0:6, s1:14, c1:fGold,  c2:fOlive, sh:2},
+  {L:0,n:"BLUEGILL", r:2,s0:7, s1:16, c1:fSea,   c2:fGold,  sh:2},
+  {L:0,n:"SARDINE",  r:1,s0:5, s1:11, c1:fSilver,c2:fSea,   sh:1},
+  {L:0,n:"SMELT",    r:2,s0:6, s1:12, c1:fPale,  c2:fSteel, sh:1},
+  {L:0,n:"SHINER",   r:2,s0:4, s1:8,  c1:fSilver,c2:fCyan,  sh:0},
+  {L:0,n:"DACE",     r:3,s0:6, s1:13, c1:fGrey,  c2:fRust,  sh:0},
+  {L:0,n:"ROACH",    r:3,s0:9, s1:20, c1:fSteel, c2:fRed,   sh:0},
+  {L:0,n:"MUD CRAB", r:4,s0:5, s1:12, c1:fRust,  c2:fCoral, sh:4},
+  // 1  HARBOR MOUTH
+  {L:1,n:"MACKEREL", r:1,s0:20,s1:40, c1:fSteel, c2:fGreen, sh:0},
+  {L:1,n:"HERRING",  r:1,s0:18,s1:33, c1:fSilver,c2:fSea,   sh:1},
+  {L:1,n:"MULLET",   r:2,s0:25,s1:50, c1:fGrey,  c2:fSilver,sh:0},
+  {L:1,n:"SEA BASS", r:2,s0:30,s1:60, c1:fSea,   c2:fPale,  sh:0},
+  {L:1,n:"SNAPPER",  r:3,s0:28,s1:55, c1:fCoral, c2:fGold,  sh:0},
+  {L:1,n:"CROAKER",  r:2,s0:22,s1:45, c1:fPale,  c2:fSteel, sh:0},
+  {L:1,n:"GRUNT",    r:3,s0:16,s1:32, c1:fGold,  c2:fSea,   sh:0},
+  {L:1,n:"PINFISH",  r:3,s0:12,s1:24, c1:fOlive, c2:fGold,  sh:2},
+  {L:1,n:"PORGY",    r:4,s0:24,s1:48, c1:fPink,  c2:fSteel, sh:2},
+  {L:1,n:"BLUE CRAB",r:4,s0:10,s1:22, c1:fSea,   c2:fSteel, sh:4},
+  // 2  KELP FOREST
+  {L:2,n:"KELPFISH", r:1,s0:14,s1:30, c1:fGreen, c2:fOlive, sh:1},
+  {L:2,n:"GREENLING",r:2,s0:20,s1:42, c1:fOlive, c2:fLime,  sh:0},
+  {L:2,n:"ROCKFISH", r:2,s0:24,s1:50, c1:fRust,  c2:fCoral, sh:0},
+  {L:2,n:"CABEZON",  r:3,s0:30,s1:65, c1:fGrey,  c2:fGreen, sh:2},
+  {L:2,n:"SCULPIN",  r:3,s0:16,s1:34, c1:fOlive, c2:fRust,  sh:4},
+  {L:2,n:"WRASSE",   r:2,s0:12,s1:26, c1:fCyan,  c2:fGold,  sh:0},
+  {L:2,n:"SENORITA", r:3,s0:10,s1:22, c1:fGold,  c2:fOlive, sh:1},
+  {L:2,n:"OPALEYE",  r:4,s0:26,s1:52, c1:fTeal,  c2:fBlue,  sh:0},
+  {L:2,n:"GARIBALDI",r:4,s0:20,s1:38, c1:fCoral, c2:fGold,  sh:2},
+  {L:2,n:"SHEEPHEAD",r:5,s0:40,s1:90, c1:fPink,  c2:fInk,   sh:0},
+  // 3  OPEN SEA
+  {L:3,n:"SKIPJACK", r:2,s0:40,s1:80, c1:fSteel, c2:fSilver,sh:0},
+  {L:3,n:"BONITO",   r:2,s0:45,s1:85, c1:fSea,   c2:fSteel, sh:0},
+  {L:3,n:"YELLOWTAIL",r:3,s0:55,s1:110,c1:fSteel,c2:fGold,  sh:0},
+  {L:3,n:"AMBERJACK",r:3,s0:60,s1:120,c1:fGold,  c2:fSteel, sh:0},
+  {L:3,n:"WAHOO",    r:4,s0:80,s1:160,c1:fBlue,  c2:fSilver,sh:1},
+  {L:3,n:"DORADO",   r:3,s0:70,s1:140,c1:fLime,  c2:fGold,  sh:0},
+  {L:3,n:"BARRACUDA",r:4,s0:75,s1:150,c1:fSilver,c2:fSteel, sh:1},
+  {L:3,n:"BLUE TUNA",r:5,s0:120,s1:280,c1:fSea,  c2:fSteel, sh:0},
+  {L:3,n:"SAILFISH", r:5,s0:150,s1:300,c1:fBlue, c2:fPurple,sh:1},
+  {L:3,n:"MARLIN",   r:5,s0:180,s1:400,c1:fInk,  c2:fBlue,  sh:1},
+  // 4  DEEP TRENCH
+  {L:4,n:"LANTERNFISH",r:2,s0:6, s1:14, c1:fInk,  c2:fCyan,  sh:0},
+  {L:4,n:"HATCHETFISH",r:3,s0:5, s1:11, c1:fSilver,c2:fCyan, sh:2},
+  {L:4,n:"VIPERFISH",  r:3,s0:20,s1:40, c1:fInk,  c2:fLime,  sh:1},
+  {L:4,n:"DRAGONFISH", r:4,s0:26,s1:52, c1:fInk,  c2:fRed,   sh:1},
+  {L:4,n:"GULPER EEL", r:4,s0:40,s1:90, c1:fInk,  c2:fPurple,sh:1},
+  {L:4,n:"GRENADIER",  r:3,s0:30,s1:60, c1:fGrey, c2:fSteel, sh:1},
+  {L:4,n:"ANGLERFISH", r:5,s0:22,s1:48, c1:fInk,  c2:fGold,  sh:2},
+  {L:4,n:"OARFISH",    r:5,s0:200,s1:500,c1:fSilver,c2:fPink,sh:1},
+  {L:4,n:"COELACANTH", r:5,s0:90,s1:180,c1:fSteel,c2:fPurple,sh:0},
+  {L:4,n:"FRILLED SHARK",r:5,s0:80,s1:170,c1:fInk,c2:fGrey,  sh:1},
+  // 5  AQUARIUM POOL
+  {L:5,n:"GOLDFISH", r:1,s0:5, s1:14, c1:fGold,  c2:fCoral, sh:0},
+  {L:5,n:"KOI",      r:2,s0:20,s1:60, c1:fWhite, c2:fCoral, sh:0},
+  {L:5,n:"CLOWNFISH",r:2,s0:5, s1:11, c1:fCoral, c2:fWhite, sh:0},
+  {L:5,n:"ANGELFISH",r:3,s0:8, s1:16, c1:fSilver,c2:fInk,   sh:2},
+  {L:5,n:"BETTA",    r:3,s0:4, s1:8,  c1:fMag,   c2:fPurple,sh:2},
+  {L:5,n:"NEON TETRA",r:2,s0:2, s1:4, c1:fCyan,  c2:fRed,   sh:0},
+  {L:5,n:"DISCUS",   r:4,s0:10,s1:20, c1:fGold,  c2:fTeal,  sh:2},
+  {L:5,n:"FANCY GUPPY",r:3,s0:2,s1:5, c1:fPink,  c2:fCyan,  sh:0},
+  {L:5,n:"MOLLY",    r:3,s0:4, s1:10, c1:fInk,   c2:fGold,  sh:0},
+  {L:5,n:"AXOLOTL",  r:5,s0:15,s1:30, c1:fPink,  c2:fCoral, sh:4},
+];
+/* map location -> species indices */
+const LOC_FISH = Array.from({length:N_LOC}, (_,L)=> FISH.map((f,i)=>f.L===L?i:-1).filter(i=>i>=0));
+/* map location -> project that unlocks it */
+const LOC_PROJECT = {};
+PROJECTS.forEach((p,i)=>{ if(p.unlockLoc!=null) LOC_PROJECT[p.unlockLoc]=i; });
+
+/* =========================================================================
+   STATE  (persisted)  +  deep merge helper
+   ========================================================================= */
+function isObj(v){ return v && typeof v==="object" && !Array.isArray(v); }
+function merge(def, saved){
+  if(Array.isArray(def)){
+    if(!Array.isArray(saved)) return def.map(d=>merge(d, undefined));
+    return def.map((d,i)=> merge(d, i<saved.length ? saved[i] : undefined));
+  }
+  if(isObj(def)){
+    const out={};
+    for(const k in def) out[k] = merge(def[k], isObj(saved) ? saved[k] : undefined);
+    if(isObj(saved)) for(const k in saved) if(!(k in out)) out[k]=saved[k]; // keep dynamic keys (caught map)
+    return out;
+  }
+  return saved===undefined ? def : saved;
+}
+function defaults(){
+  return {
+    v:1,
+    money:0,
+    px:SPOT_X(0),           // player x
+    facing:1,
+    projects: PROJECTS.map(()=>({funded:0, done:false})),
+    caught:{},              // speciesIndex -> {count, best}
+    cast:null,              // in-progress cast (safe to resume/cancel)
+    result:null,            // caught fish awaiting sell/donate decision
+    seenTut:false,
+  };
+}
+let state = merge(defaults(), GG.load(SLUG, null));
+
+/* derived (recomputed from projects, never trusted from disk) */
+let unlockedLoc=[], rodIndex=0, marketBonus=false;
+function recompute(){
+  unlockedLoc=[true,false,false,false,false,false];
+  rodIndex=0; marketBonus=false;
+  PROJECTS.forEach((pr,i)=>{
+    if(state.projects[i] && state.projects[i].done){
+      if(pr.unlockLoc!=null) unlockedLoc[pr.unlockLoc]=true;
+      if(pr.unlockRod!=null) rodIndex=Math.max(rodIndex, pr.unlockRod);
+      if(pr.market) marketBonus=true;
+    }
+  });
+}
+recompute();
+
+/* ---- Saving (throttled during continuous input) ---------------------- */
+let lastSave=0;
+function saveNow(){ lastSave=performance.now(); GG.save(SLUG, state); }
+function saveThrottled(){ const t=performance.now(); if(t-lastSave>380) saveNow(); }
+
+/* =========================================================================
+   RUNTIME (not persisted)
+   ========================================================================= */
+let mode = "harbor";          // harbor | fishing | shop | log | result
+let cam = {x:0};
+let tick = 0;                 // frame counter (visual only)
+let keys = {};
+let pointerDown=false;
+let hotspots=[];              // immediate-mode click regions rebuilt each frame
+let msg="", msgTimer=0;
+let logLoc=0;                 // location tab shown in the collection log
+let walkDist=0;
+
+function setMsg(s, frames){ msg=s; msgTimer=frames||160; }
+
+/* restore mode from save */
+if(state.result) mode="result";
+else if(state.cast){
+  mode="fishing";
+  if(state.cast.phase==="strike") state.cast.biteT = 0.9; // fresh window on resume
+}
+
+/* =========================================================================
+   INPUT
+   ========================================================================= */
+function toCanvas(e){
+  const r=cv.getBoundingClientRect();
+  return { x:(e.clientX-r.left)/r.width*W, y:(e.clientY-r.top)/r.height*H };
+}
+function hitTest(m){
+  for(let i=hotspots.length-1;i>=0;i--){
+    const h=hotspots[i];
+    if(m.x>=h.x && m.x<=h.x+h.w && m.y>=h.y && m.y<=h.y+h.h){ h.fn(); return true; }
+  }
+  return false;
+}
+cv.addEventListener("mousedown", e=>{
+  const m=toCanvas(e);
+  pointerDown=true;
+  if(hitTest(m)) return;
+  actionTap();
+});
+window.addEventListener("mouseup", ()=>{ pointerDown=false; });
+window.addEventListener("mouseleave", ()=>{ pointerDown=false; });
+
+window.addEventListener("keydown", e=>{
+  const k=e.key.length===1 ? e.key.toLowerCase() : e.key;
+  keys[k]=true;
+  if([" ","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) e.preventDefault();
+  if(e.repeat) return;
+  if(k===" " || k==="e" || k==="Enter") actionTap();
+  else if(k==="c") toggleScreen("log");
+  else if(k==="t") toggleScreen("shop");
+  else if(k==="Escape") escape();
+});
+window.addEventListener("keyup", e=>{
+  const k=e.key.length===1 ? e.key.toLowerCase() : e.key;
+  keys[k]=false;
+});
+function holding(){ return pointerDown || keys[" "] || keys["w"] || keys["ArrowUp"]; }
+
+function toggleScreen(target){
+  if(mode==="fishing" || mode==="result") return;      // busy
+  mode = (mode===target) ? "harbor" : target;
+  saveNow();
+}
+function escape(){
+  if(mode==="shop" || mode==="log"){ mode="harbor"; saveNow(); }
+  else if(mode==="fishing"){ cancelCast(); }            // quitting mid-cast is safe
+}
+
+/* Main action tap dispatch (mouse / space / E) */
+function actionTap(){
+  if(mode==="harbor")      tryStartFishing();
+  else if(mode==="fishing"){
+    if(!state.cast) return;
+    if(state.cast.phase==="cast")   lockCast();
+    else if(state.cast.phase==="strike") doStrike();
+  }
+}
+
+/* =========================================================================
+   HARBOR helpers
+   ========================================================================= */
+function playerLoc(){ return Math.max(0, Math.min(N_LOC-1, Math.floor(state.px/ZONE_W))); }
+function nearSpot(){
+  for(let i=0;i<N_LOC;i++){ if(Math.abs(state.px - SPOT_X(i))<14) return i; }
+  return -1;
+}
+function activeProject(){ for(let i=0;i<PROJECTS.length;i++) if(!state.projects[i].done) return i; return -1; }
+
+function tryStartFishing(){
+  const i=nearSpot();
+  if(i<0) return;
+  if(!unlockedLoc[i]){
+    const pj=LOC_PROJECT[i];
+    setMsg("RESTORE "+PROJECTS[pj].name+" TO FISH HERE");
+    return;
+  }
+  state.cast = { phase:"cast", loc:i, meter:0, dir:1, power:0 };
+  mode="fishing";
+  saveNow();
+}
+
+/* =========================================================================
+   FISHING: phase logic
+   ========================================================================= */
+function lockCast(){
+  const c=state.cast;
+  c.power = c.meter;              // 0..1 cast quality
+  c.phase = "wait";
+  c.waitT = 0.7 + Math.random()*2.1;
+  saveNow();
+}
+function doStrike(){
+  const c=state.cast;
+  chooseFish(c);
+  c.phase="reel";
+  saveNow();
+}
+function chooseFish(c){
+  const pool = LOC_FISH[c.loc];
+  const rw = {1:100,2:56,3:28,4:12,5:5};
+  let tot=0; const weights=pool.map(idx=>{
+    let w=rw[FISH[idx].r];
+    if(FISH[idx].r>=3) w*= (1 + c.power*0.9);   // better cast -> more rares
+    tot+=w; return w;
+  });
+  let roll=Math.random()*tot, pick=pool[0];
+  for(let k=0;k<pool.length;k++){ roll-=weights[k]; if(roll<=0){ pick=pool[k]; break; } }
+  const sp=FISH[pick];
+  const sizeFrac=Math.pow(Math.random(), 1.5 - c.power*0.6);
+  const size=Math.round(sp.s0 + (sp.s1-sp.s0)*sizeFrac);
+  const diff=Math.min(1, (sp.r-1)/4*0.72 + c.loc*0.045 + sizeFrac*0.18);
+  const zh=28 + RODS[rodIndex].zb;
+  c.id=pick; c.size=size; c.diff=diff;
+  c.zoneH=zh; c.zoneC=BAR_TOP + BAR_H/2;
+  c.fishY=BAR_TOP + BAR_H*0.6; c.fishT=c.fishY; c.fishR=0.6;
+  c.catch=0.12; c.tension=0;
+}
+
+/* reel geometry */
+const BAR_X=196, BAR_W=18, BAR_TOP=16, BAR_BOT=120, BAR_H=BAR_BOT-BAR_TOP;
+
+function landFish(){
+  const c=state.cast, sp=FISH[c.id];
+  let val=Math.round(sp.r*sp.r*3 + c.size*0.5 + c.loc*4 + c.power*4 + 3);
+  if(marketBonus) val=Math.round(val*1.35);
+  val=Math.max(2,val);
+  const rec = state.caught[c.id] || {count:0,best:0};
+  const isNew = rec.count===0;
+  rec.count++; rec.best=Math.max(rec.best, c.size);
+  state.caught[c.id]=rec;
+  state.result = { id:c.id, size:c.size, value:val, isNew };
+  state.cast=null;
+  mode="result";
+  saveNow();
+}
+function loseFish(txt){
+  setMsg(txt);
+  state.cast=null;
+  mode="harbor";
+  saveNow();
+}
+function cancelCast(){
+  state.cast=null;
+  mode="harbor";
+  setMsg("CAST CANCELLED");
+  saveNow();
+}
+
+/* sell / donate the pending result */
+function sellResult(){
+  if(!state.result) return;
+  const val=state.result.value, nm=FISH[state.result.id].n;
+  state.money += val;
+  state.result=null; mode="harbor";
+  setMsg("SOLD "+nm+" FOR $"+val);
+  saveNow();
+}
+function donateResult(){
+  if(!state.result) return;
+  const ap=activeProject();
+  if(ap<0){ sellResult(); return; }   // nothing left to build -> sell instead
+  const give=Math.round(state.result.value*1.3);
+  state.projects[ap].funded += give;
+  setMsg("DONATED $"+give+" TO "+PROJECTS[ap].name);
+  state.result=null; mode="harbor";
+  checkProject(ap);
+  saveNow();
+}
+function fundProject(i){
+  const pr=PROJECTS[i], p=state.projects[i];
+  if(p.done) return;
+  const need=pr.cost - p.funded;
+  const give=Math.min(state.money, need);
+  if(give<=0){ setMsg("NEED MORE MONEY"); return; }
+  state.money-=give; p.funded+=give;
+  checkProject(i);
+  saveNow();
+}
+function checkProject(i){
+  const pr=PROJECTS[i], p=state.projects[i];
+  if(!p.done && p.funded>=pr.cost){
+    p.done=true; p.funded=pr.cost;
+    recompute();
+    setMsg("RESTORED: "+pr.name+"!", 260);
+    if(window.GG && GG.youWin && PROJECTS.every((_,k)=>state.projects[k].done)){
+      // final restoration -> celebratory overlay, but game continues afterwards
+      GG.youWin("HARBOR RESTORED!", "Every project rebuilt. Keep fishing!");
+    }
+  }
+}
+
+/* =========================================================================
+   UPDATE
+   ========================================================================= */
+let lastTs=0;
+function loop(ts){
+  const dt = lastTs ? Math.min(0.05,(ts-lastTs)/1000) : 0.016;
+  lastTs=ts; tick++;
+  if(msgTimer>0) msgTimer--;
+
+  if(mode==="harbor")  updateHarbor(dt);
+  else if(mode==="fishing") updateFishing(dt);
+
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function updateHarbor(dt){
+  let vx=0;
+  if(keys["a"]||keys["ArrowLeft"])  vx-=1;
+  if(keys["d"]||keys["ArrowRight"]) vx+=1;
+  if(vx!==0){
+    const spd=68;
+    state.px += vx*spd*dt;
+    state.px = Math.max(16, Math.min(WORLD_W-16, state.px));
+    state.facing = vx>0?1:-1;
+    walkDist += Math.abs(vx*spd*dt);
+    saveThrottled();
+  } else if(walkDist>0){
+    walkDist=0; saveNow();   // save final resting position on stop
+  }
+}
+
+function updateFishing(dt){
+  const c=state.cast;
+  if(!c){ mode="harbor"; return; }
+
+  if(c.phase==="cast"){
+    c.meter += c.dir*1.25*dt;
+    if(c.meter>=1){ c.meter=1; c.dir=-1; }
+    if(c.meter<=0){ c.meter=0; c.dir=1; }
+  }
+  else if(c.phase==="wait"){
+    c.waitT -= dt;
+    if(c.waitT<=0){ c.phase="strike"; c.biteT=0.9; saveNow(); }
+  }
+  else if(c.phase==="strike"){
+    c.biteT -= dt;
+    if(c.biteT<=0) loseFish("IT GOT AWAY - TOO SLOW!");
+  }
+  else if(c.phase==="reel"){
+    updateReel(c,dt);
+    saveThrottled();          // persist every step of the reel-in
+  }
+}
+
+function updateReel(c,dt){
+  // zone control: hold to raise, release to fall
+  const half=c.zoneH/2;
+  if(holding()) c.zoneC -= 150*dt;
+  else          c.zoneC += 120*dt;
+  c.zoneC = Math.max(BAR_TOP+half, Math.min(BAR_BOT-half, c.zoneC));
+
+  // fish AI: darts toward random targets; deeper fish faster & more erratic
+  c.fishR -= dt;
+  if(c.fishR<=0){
+    c.fishT = BAR_TOP + Math.random()*BAR_H;
+    c.fishR = 1.1 - c.diff*0.7;
+  }
+  const fspd = 30 + c.diff*80;
+  const dir = Math.sign(c.fishT - c.fishY);
+  c.fishY += dir*fspd*dt;
+  c.fishY += Math.sin(tick*0.25)*c.diff*0.9;      // jitter
+  c.fishY = Math.max(BAR_TOP, Math.min(BAR_BOT, c.fishY));
+
+  const inZone = Math.abs(c.fishY - c.zoneC) <= half;
+  const ease = 1 - RODS[rodIndex].te;
+
+  if(inZone){
+    c.catch  += 0.50*dt;
+    c.tension -= 0.60*dt;
+  } else {
+    c.catch  -= 0.30*dt;
+    c.tension += 0.48*dt*ease;
+  }
+  if(holding()) c.tension += 0.18*dt*ease;         // holding too hard strains line
+
+  c.catch  = Math.max(0, Math.min(1, c.catch));
+  c.tension= Math.max(0, Math.min(1, c.tension));
+
+  if(c.catch>=1)   landFish();
+  else if(c.tension>=1) loseFish("THE LINE SNAPPED! IT GOT AWAY");
+}
+
+/* =========================================================================
+   DRAW helpers
+   ========================================================================= */
+function p(x,y,w,h,c){ PX.px(ctx,x,y,w,h,c); }
+function t(str,x,y,s,c){ PX.text(ctx,str,x|0,y|0,s,c); }
+function tc(str,x,y,s,c){ PX.textCentered(ctx,str,x,y|0,s,c); }
+function tr(str,x,y,s,c){ PX.textRight(ctx,str,x,y|0,s,c); }
+// centered, but clamped so the string never crosses the 240px canvas edges
+function tcc(str,cx,y,s,c){
+  const m=PX.measure(str,s);
+  let x=Math.round(cx-m/2);
+  x=Math.max(3, Math.min(W-3-m, x));
+  PX.text(ctx,str,x,y|0,s,c);
+}
+
+function panel(x,y,w,h,fill,border){
+  p(x,y,w,h,border||BORDER);
+  p(x+1,y+1,w-2,h-2,fill||PANEL);
+}
+function button(x,y,w,h,label,fn,active){
+  panel(x,y,w,h, active?ACC:PANEL2, active?ACC2:BORDER);
+  tc(label, x+w/2, y+(h-7)/2, 1, active?INK:TEXT);
+  hotspots.push({x,y,w,h,fn});
+}
+function meterV(x,y,w,h,frac,col){       // vertical fill, bottom-up
+  panel(x,y,w,h,SEAD,BORDER);
+  const fh=Math.round((h-2)*Math.max(0,Math.min(1,frac)));
+  p(x+1, y+1+(h-2-fh), w-2, fh, col);
+}
+
+/* ---- Fish sprite (grid ~12x8) ---------------------------------------- */
+function drawFish(gx,gy,s,sp,sil){
+  const b= sil?"#2b3652":sp.c1, a= sil?"#222c44":sp.c2, eye= sil?"#2b3652":INK;
+  const P=(x,y,w,h,c)=>p(gx+x*s, gy+y*s, w*s, h*s, c);
+  switch(sp.sh){
+    case 1: // long / eel
+      P(1,3,9,2,b); P(2,2,7,1,b); P(3,5,5,1,b); P(10,3,1,1,b);
+      P(0,3,1,2,a); P(4,1,2,1,a); P(5,6,2,1,a);
+      if(!sil) P(9,3,1,1,eye);
+      break;
+    case 2: // round
+      P(3,1,5,6,b); P(2,2,7,4,b); P(4,0,3,1,b); P(4,7,3,1,b);
+      P(1,3,1,2,a); P(5,3,2,1,a); P(3,0,1,1,a); P(6,0,1,1,a);
+      if(!sil) P(7,3,1,1,eye);
+      break;
+    case 3: // flat / ray
+      P(2,3,7,2,b); P(1,4,9,1,b); P(3,2,4,1,b);
+      P(0,4,1,1,a); P(9,3,3,1,a);
+      if(!sil) P(3,3,1,1,eye);
+      break;
+    case 4: // crab
+      P(3,3,5,3,b); P(2,4,7,2,b);
+      P(1,2,1,1,a); P(2,3,1,1,a); P(9,2,1,1,a); P(8,3,1,1,a);
+      P(2,6,1,1,a); P(4,6,1,1,a); P(6,6,1,1,a); P(8,6,1,1,a);
+      if(!sil){ P(4,3,1,1,eye); P(6,3,1,1,eye); }
+      break;
+    default: // 0 standard fish
+      P(2,2,7,4,b); P(3,1,5,1,b); P(3,6,5,1,b); P(9,3,1,2,b);
+      P(0,2,2,1,a); P(0,5,2,1,a); P(1,3,1,2,a);
+      P(4,0,2,1,a); P(4,7,2,1,a); P(5,2,1,3,a);
+      if(!sil) P(8,3,1,1,eye);
+  }
+}
+
+/* ---- Player sprite --------------------------------------------------- */
+function drawPlayer(x,y,face,pose){
+  const HAT=WD1, SKIN="#d6a878", COAT=ACC, PANTS="#31405a", BOOT="#20160c";
+  let l1=0,l2=0;
+  if(pose==="walk"){
+    const f=[0,1,2,1][Math.floor(walkDist/6)%4];
+    l1=(f===0?1:f===2?-1:0); l2=-l1;
+  }
+  // legs (walk cycle lifts alternate foot)
+  p(x-3, y-6, 2, 6, PANTS);
+  p(x+1, y-6, 2, 6, PANTS);
+  p(x-3, y-1-Math.max(0,l1), 2, 2, BOOT);
+  p(x+1, y-1-Math.max(0,l2), 2, 2, BOOT);
+  // body / coat
+  p(x-3, y-12, 6, 7, COAT);
+  p(x-4, y-11, 1, 5, COAT);            // back arm hint
+  p(x+3, y-11, 1, 5, COAT);
+  // head + hat
+  p(x-3, y-17, 6, 5, SKIN);
+  p(x-4, y-19, 8, 2, HAT);
+  p(x-4, y-17, 8, 1, HAT);
+  p(x + (face>0?1:-2), y-15, 1, 1, INK);   // eye
+  // fishing rod when in a cast
+  if(pose==="fish"){
+    const dir=face;
+    p(x+dir*2, y-14, 1,1, WD3);
+    p(x+dir*4, y-16, 1,1, WD3);
+    p(x+dir*6, y-18, 1,1, WD3);
+    p(x+dir*8, y-20, 1,1, WD4);
+  }
+}
+
+/* ---- Buildings (ruined vs restored) ---------------------------------- */
+function drawBuilding(pr, done){
+  const bx=pr.bx, baseY=DECK_Y;
+  const wall = done? WD3 : RUIN;
+  const wall2= done? WD2 : "#1b2333";
+  const roof = done? WD1 : "#181f2e";
+  const lit  = done? ACC2 : "#20304a";
+  switch(pr.key){
+    case "lighthouse": {
+      const lx=bx+2, w=14, top=baseY-58;
+      p(lx, top, w, baseY-top, done?STONEL:RUIN);
+      // stripes
+      for(let sy=top; sy<baseY-8; sy+=10){ p(lx, sy, w, 5, done?"#c94a3a":wall2); }
+      p(lx-2, baseY-12, w+4, 6, done?STONE:RUIN);         // base
+      p(lx-1, top-6, w+2, 6, done?STONE:RUIN);            // lantern room
+      p(lx+3, top-4, w-6, 3, lit);                        // light
+      if(done){ p(lx-6, top-3, 6,1, ACC); p(lx+w, top-3, 6,1, ACC); } // beams
+      if(!done){ p(lx+4, baseY-30, 4, 10, SHADOW); }      // crack
+      break;
+    }
+    case "bait": {
+      const w=30, top=baseY-26;
+      p(bx, top, w, 26, wall);
+      p(bx-2, top-6, w+4, 8, roof);
+      p(bx+4, top+4, 6,7, lit); p(bx+w-10, top+4, 6,7, lit);  // windows
+      p(bx+2, top-14, w-4, 8, done?PANEL2:RUIN);          // sign board
+      if(done) tc("BAIT", bx+w/2, top-13, 1, ACC2);
+      if(!done){ p(bx+12,top,6,26,SHADOW); }
+      break;
+    }
+    case "market": {
+      const w=34, top=baseY-22;
+      p(bx, top, w, 22, wall);
+      // striped awning
+      for(let i=0;i<7;i++) p(bx-2+i*5, top-7, 5, 6, (done?(i%2?ACC:TEXT):RUIN));
+      p(bx+3, top+5, 8,10, lit); p(bx+w-13, top+5, 8,10, lit);
+      if(!done){ p(bx+20,top,5,22,SHADOW); }
+      break;
+    }
+    case "boat": {
+      const w=30, top=baseY-24;
+      p(bx, top, w, 24, wall);
+      p(bx-2, top-6, w+4, 7, roof);
+      p(bx+5, top+5, w-10, 8, lit);
+      // little boat beside the shop, floating in water
+      if(done){
+        p(bx+w+4, baseY+16, 20, 5, WD2);
+        p(bx+w+6, baseY+13, 16, 3, WD3);
+        p(bx+w+13, baseY+6, 1, 8, STONEL); p(bx+w+14, baseY+6, 6,5, TEXT);
+      }
+      if(!done){ p(bx+12,top,6,24,SHADOW); }
+      break;
+    }
+    case "deep": {
+      const w=20, top=baseY-40;
+      // crane / derrick
+      p(bx, baseY-30, 6, 30, done?STONE:RUIN);
+      p(bx, top, 30, 4, done?STONE:RUIN);                 // arm
+      p(bx+26, top+4, 1, 12, done?STONEL:"#2a3548"); p(bx+24, top+16, 5,3, done?ACC:RUIN);
+      p(bx-4, baseY-8, w+10, 8, done?WD2:RUIN);           // crate base
+      if(!done){ p(bx+2, top,2,30, SHADOW); }
+      break;
+    }
+    case "aquarium": {
+      const w=40, top=baseY-30;
+      p(bx, top, w, 30, wall);
+      // domed roof
+      p(bx+6, top-8, w-12, 8, done?STONEL:RUIN);
+      p(bx+12, top-13, w-24, 6, done?STONEL:RUIN);
+      // glass tanks glowing blue
+      for(let i=0;i<3;i++) p(bx+4+i*12, top+6, 9,16, done?"#2e6a9a":"#1a2333");
+      if(done){ for(let i=0;i<3;i++) p(bx+7+i*12, top+10, 2,2, fCyan); }
+      if(!done){ p(bx+18,top,5,30,SHADOW); }
+      break;
+    }
+  }
+}
+
+/* ---- Fishing spot marker --------------------------------------------- */
+function drawSpot(i){
+  const x=SPOT_X(i), on=unlockedLoc[i];
+  // cleat post on the deck
+  p(x-2, DECK_Y-6, 4, 6, WD2);
+  p(x-3, DECK_Y-7, 6, 2, WD3);
+  if(on){
+    const g=(Math.sin(tick*0.12)*0.5+0.5);
+    const gc = g>0.5?ACC2:ACC;
+    p(x-4, DECK_Y-11, 8, 2, gc);            // glow ring
+    p(x-1, DECK_Y-13, 2, 3, gc);
+    // ripple in the water below
+    p(x+16, 104+Math.round(Math.sin(tick*0.1)*1), 6, 1, SEA3);
+  } else {
+    p(x-4, DECK_Y-11, 8, 3, RUIN);          // padlock-ish
+    p(x-2, DECK_Y-9, 4, 2, STONE);
+  }
+}
+
+/* =========================================================================
+   DRAW: WORLD SCENE (shared by harbor + fishing)
+   ========================================================================= */
+function drawWorldScene(){
+  cam.x = Math.max(0, Math.min(WORLD_W - W, state.px - W/2));
+
+  // sky bands
+  p(0,0,W,18,SKY1); p(0,18,W,14,SKY2); p(0,32,W,12,SKY3);
+  // far parallax hills
+  ctx.save();
+  const hx = -(cam.x*0.35)%160;
+  for(let bx=hx-160; bx<W+160; bx+=160){
+    p(bx+10, 30, 60, 14, "#274a63"); p(bx+70,26,80,18,"#22415a");
+  }
+  ctx.restore();
+
+  // sea
+  p(0,44,W,H-44,SEA1);
+  p(0,44,W,6,SEA3);
+  // shimmer lines (frame-based)
+  for(let sy=52; sy<H; sy+=8){
+    const off=(tick*0.4 + sy*3)%40;
+    for(let sx=-40+off; sx<W; sx+=40) p(sx, sy, 10, 1, SEA2);
+  }
+
+  ctx.save();
+  ctx.translate(-Math.round(cam.x), 0);
+
+  // buildings (behind dock)
+  PROJECTS.forEach((pr,i)=> drawBuilding(pr, state.projects[i].done));
+
+  // dock deck (long plank band) + posts
+  p(0, DECK_Y, WORLD_W, 6, WD3);
+  p(0, DECK_Y, WORLD_W, 1, WD4);
+  p(0, DECK_Y+6, WORLD_W, 2, WD2);
+  for(let x=6;x<WORLD_W;x+=14) p(x, DECK_Y, 1, 6, WD2);   // plank seams
+  for(let x=20;x<WORLD_W;x+=48){                          // posts into water
+    p(x, DECK_Y+8, 4, 30, WD1);
+    p(x+1, DECK_Y+8, 1, 30, WD2);
+  }
+
+  // scenery: crates / barrels along the deck
+  for(let i=0;i<N_LOC;i++){
+    const bx=SPOT_X(i)-70;
+    p(bx, DECK_Y-8, 8, 8, WD2); p(bx+1,DECK_Y-7,6,1,WD3); p(bx+1,DECK_Y-4,6,1,WD3);
+  }
+
+  // fishing spots
+  for(let i=0;i<N_LOC;i++) drawSpot(i);
+
+  // zone / location boundary flag posts with names
+  for(let i=0;i<N_LOC;i++){
+    const lx=i*ZONE_W+4;
+    p(lx, DECK_Y-20, 1, 14, STONE);
+    const on=unlockedLoc[i];
+    tc(LOC_NAMES[i], SPOT_X(i), DECK_Y-30, 1, on?DIM:RUIN);
+  }
+
+  // player
+  const pose = (mode==="fishing") ? "fish" : ((keys["a"]||keys["d"]||keys["ArrowLeft"]||keys["ArrowRight"]) ? "walk":"idle");
+  drawPlayer(Math.round(state.px), DECK_Y, state.facing, pose);
+
+  // bobber + line during cast wait/strike
+  if(mode==="fishing" && state.cast && (state.cast.phase==="wait"||state.cast.phase==="strike")){
+    const bx=Math.round(state.px)+state.facing*22;
+    const by=104 + Math.round(Math.sin(tick*0.14)*1.5);
+    // line
+    ctx.strokeStyle=TEXT; ctx.lineWidth=1;
+    ctx.beginPath();
+    ctx.moveTo(state.px+state.facing*8, DECK_Y-20);
+    ctx.lineTo(bx, by); ctx.stroke();
+    // bobber
+    p(bx-2, by-2, 4, 2, TEXT); p(bx-2, by, 4, 2, ACC);
+    if(state.cast.phase==="strike"){
+      p(bx-1, by-12, 3,3, ACC2); p(bx, by-9, 1,3, ACC2);  // "!" -ish
+      tc("!", bx, by-14, 2, ACC2);
+    }
+  }
+
+  ctx.restore();
+}
+
+/* =========================================================================
+   DRAW: SCREENS
+   ========================================================================= */
+function drawHUD(){
+  // top-left money
+  panel(3,3,66,13, PANEL, BORDER);
+  p(6,6,5,5,ACC2); p(7,7,3,3,ACC);        // coin
+  t("$"+state.money, 14, 6, 1, TEXT);
+  // top-right buttons
+  button(W-40,3,37,13,"TOWN", ()=>toggleScreen("shop"), mode==="shop");
+  button(W-80,3,38,13,"LOG",  ()=>toggleScreen("log"),  mode==="log");
+  // location + rod line
+  const li=playerLoc();
+  panel(3,H-13,W-6,10, PANEL, BORDER);
+  t(LOC_NAMES[li], 6, H-11, 1, unlockedLoc[li]?ACC2:DIM);
+  tr(RODS[rodIndex].n, W-6, H-11, 1, TEXT);
+
+  // contextual prompt
+  const i=nearSpot();
+  if(i>=0){
+    const txt = unlockedLoc[i] ? "PRESS E TO FISH" : "LOCKED - RESTORE "+PROJECTS[LOC_PROJECT[i]].name;
+    tc(txt, W/2, H-24, 1, unlockedLoc[i]?ACC2:DIM);
+  } else {
+    tc("WALK: A / D", W/2, H-24, 1, DIM);
+  }
+}
+
+function drawFishingUI(){
+  const c=state.cast; if(!c) return;
+  if(c.phase==="cast"){
+    // power meter bottom
+    const mx=40,my=H-28,mw=W-80,mh=10;
+    panel(mx,my,mw,mh,SEAD,BORDER);
+    const fw=Math.round((mw-2)*c.meter);
+    p(mx+1,my+1,fw,mh-2, c.meter>0.75?ACC:SEA3);
+    // sweet marker
+    p(mx+1+Math.round((mw-2)*0.85), my, 2, mh, ACC2);
+    tc("CLICK / E TO CAST", W/2, my-16, 1, TEXT);
+    tc("AIM AT THE MARKER", W/2, my-9, 1, ACC2);
+    tc("ESC TO CANCEL", W/2, H-15, 1, DIM);
+  }
+  else if(c.phase==="wait"){
+    tc("WAIT FOR A BITE...", W/2, 22, 1, TEXT);
+    tc("ESC TO CANCEL", W/2, 30, 1, DIM);
+  }
+  else if(c.phase==="strike"){
+    // flash strike banner
+    if(tick%16<10){
+      panel(W/2-46, 16, 92, 16, ACC, ACC2);
+      tc("STRIKE!  CLICK / E", W/2, 21, 1, INK);
+    }
+  }
+  else if(c.phase==="reel"){
+    // calm underwater backdrop for the reel
+    p(0,0,W,H,SEAD);
+    for(let sy=8; sy<H; sy+=10){ p(-((tick*0.6)%40), sy, W+40, 1, SEA1); p(0,sy,W,1,SEA1); }
+    for(let sx=0;sx<W;sx+=40) p(sx+((tick*0.6)%40),0,1,H,SEA2);
+
+    // track
+    panel(BAR_X-2, BAR_TOP-2, BAR_W+4, BAR_H+4, PANEL, BORDER);
+    p(BAR_X, BAR_TOP, BAR_W, BAR_H, SEAD);
+    // catch zone
+    const half=c.zoneH/2;
+    p(BAR_X, c.zoneC-half, BAR_W, c.zoneH, "rgba(240,168,72,0.35)");
+    p(BAR_X, c.zoneC-half, BAR_W, 1, ACC2);
+    p(BAR_X, c.zoneC+half-1, BAR_W, 1, ACC2);
+    // fish marker
+    drawFish(BAR_X+2, c.fishY-4, 1.2, FISH[c.id], false);
+
+    // catch meter (left, green) + tension (right, red)
+    meterV(BAR_X-22, BAR_TOP, 12, BAR_H, c.catch, "#3fae6a");
+    tc("CATCH", BAR_X-16, BAR_TOP-9, 1, "#3fae6a");
+    const tcol = c.tension>0.7? "#d0503a" : (c.tension>0.4? ACC : "#3fae6a");
+    meterV(BAR_X+BAR_W+8, BAR_TOP, 12, BAR_H, c.tension, tcol);
+    tc("STRAIN", BAR_X+BAR_W+14, BAR_TOP-9, 1, tcol);
+
+    // fish info + instructions (left panel)
+    panel(6, 18, 120, 78, PANEL, BORDER);
+    tc("REELING IN...", 66, 22, 1, ACC2);
+    drawFish(30, 38, 2.4, FISH[c.id], false);
+    tcc(FISH[c.id].n, 66, 60, 1, TEXT);
+    tc(c.size+" CM", 66, 68, 1, DIM);
+    tc("HOLD = REEL UP", 66, 80, 1, DIM);
+    tc("RELEASE = LOWER", 66, 88, 1, DIM);
+
+    tc("ESC = CANCEL", W/2, H-8, 1, DIM);
+  }
+}
+
+function drawResult(){
+  const r=state.result; if(!r){ mode="harbor"; return; }
+  const sp=FISH[r.id];
+  p(0,0,W,H,"rgba(8,18,34,0.7)");
+  panel(W/2-70, 20, 140, 96, PANEL, ACC);
+  tc(r.isNew?"NEW SPECIES!":"YOU CAUGHT", W/2, 26, 1, r.isNew?ACC2:TEXT);
+  drawFish(W/2-14, 38, 2.6, sp, false);
+  tc(sp.n, W/2, 62, 1, TEXT);
+  tc(r.size+" CM   RARITY "+sp.r, W/2, 70, 1, DIM);
+  tc("BEST "+state.caught[r.id].best+" CM", W/2, 78, 1, DIM);
+  // buttons
+  button(W/2-64, 90, 60, 16, "SELL $"+r.value, sellResult, false);
+  const ap=activeProject();
+  const dlabel = ap>=0 ? "DONATE +$"+Math.round(r.value*1.3) : "DONATE (SELL)";
+  button(W/2+4, 90, 60, 16, dlabel, donateResult, false);
+  if(ap>=0) tc("DONATE -> "+PROJECTS[ap].name, W/2, 110, 1, DIM);
+}
+
+function drawShop(){
+  drawWorldScene();
+  p(0,0,W,H,"rgba(8,16,30,0.72)");
+  panel(6,4,W-12,H-8, PANEL, ACC);
+  tc("HARBOR RESTORATION", W/2, 8, 1, ACC2);
+  tr("$"+state.money, W-10, 8, 1, TEXT);
+
+  let y=18;
+  const rowH=16;
+  PROJECTS.forEach((pr,i)=>{
+    const st=state.projects[i];
+    panel(9, y, W-18, rowH-2, st.done?SEA2:PANEL2, st.done?"#3fae6a":BORDER);
+    t(pr.name, 12, y+2, 1, st.done?ACC2:TEXT);
+    if(st.done){
+      tr("RESTORED", W-12, y+2, 1, "#7fd6a0");
+      t(pr.desc, 12, y+9, 1, DIM);
+    } else {
+      // line 1: name (left) + funded/cost (right)
+      tr("$"+st.funded+" / $"+pr.cost, W-12, y+2, 1, DIM);
+      // line 2: progress bar (left) + FUND button (right)
+      const bx=12, bw=W-72, by=y+9, bh=4;
+      p(bx,by,bw,bh,SEAD);
+      p(bx,by,Math.round(bw*st.funded/pr.cost),bh,ACC);
+      button(W-56, y+8, 44, 7, "FUND $"+Math.min(state.money, pr.cost-st.funded), ()=>fundProject(i), false);
+    }
+    y+=rowH;
+  });
+  // rods owned
+  panel(9, y, W-18, 14, PANEL2, BORDER);
+  t("RODS:", 12, y+2, 1, ACC2);
+  let rx=42;
+  RODS.forEach((rd,i)=>{
+    const owned = i<=rodIndex;
+    t(rd.n.split(" ")[0], rx, y+2, 1, owned?TEXT:RUIN);
+    if(i===rodIndex) t("*", rx-4, y+2, 1, ACC2);
+    rx+=38;
+  });
+  t("SELL FOR CASH OR DONATE TO REBUILD", 12, y+9, 1, DIM);
+
+  button(W-40, 4, 34, 11, "CLOSE", ()=>{ mode="harbor"; saveNow(); }, false);
+}
+
+function drawLog(){
+  drawWorldScene();
+  p(0,0,W,H,"rgba(8,16,30,0.72)");
+  panel(6,4,W-12,H-8, PANEL, ACC);
+  // total progress
+  const total=FISH.length, got=Object.keys(state.caught).length;
+  tc("COLLECTION  "+got+" / "+total, W/2, 7, 1, ACC2);
+
+  // location tabs
+  const tw=(W-16)/N_LOC;
+  for(let i=0;i<N_LOC;i++){
+    const lx=8+i*tw;
+    const lg = LOC_FISH[i].filter(id=>state.caught[id]).length;
+    button(lx, 15, tw-2, 11, (i+1)+":"+lg, ()=>{ logLoc=i; }, logLoc===i);
+  }
+  tc(LOC_NAMES[logLoc], W/2, 29, 1, unlockedLoc[logLoc]?ACC2:DIM);
+
+  // fish grid: 5 columns x 2 rows
+  const ids=LOC_FISH[logLoc];
+  const cols=5, cw=(W-20)/cols, ch=40, gy=38;
+  ids.forEach((id,k)=>{
+    const cx=10+(k%cols)*cw, cy=gy+Math.floor(k/cols)*ch;
+    const ccx=cx+cw/2-1;
+    const rec=state.caught[id], sp=FISH[id];
+    panel(cx, cy, cw-2, ch-3, rec?SEA2:PANEL2, rec?BORDER:"#25344e");
+    drawFish(cx+cw/2-9, cy+2, 1.3, sp, !rec);
+    if(rec){
+      // wrap multi-word names so they never run past the cell / canvas edge
+      if(sp.n.includes(" ") && PX.measure(sp.n,1) > cw-3){
+        const parts=sp.n.split(" ");
+        tcc(parts[0], ccx, cy+13, 1, TEXT);
+        tcc(parts.slice(1).join(" "), ccx, cy+19, 1, TEXT);
+      } else {
+        tcc(sp.n, ccx, cy+15, 1, TEXT);
+      }
+      tcc(rec.best+"CM", ccx, cy+27, 1, ACC2);
+      tcc("x"+rec.count, ccx, cy+33, 1, DIM);
+    } else {
+      tcc("???", ccx, cy+17, 1, DIM);
+      tcc("R"+sp.r, ccx, cy+27, 1, RUIN);
+    }
+  });
+
+  button(W-40, 4, 34, 11, "CLOSE", ()=>{ mode="harbor"; saveNow(); }, false);
+}
+
+/* =========================================================================
+   MASTER DRAW
+   ========================================================================= */
+function draw(){
+  PX.setup(ctx);                // disable smoothing every frame
+  ctx.imageSmoothingEnabled=false;
+  hotspots=[];
+  p(0,0,W,H,SEAD);
+
+  if(mode==="harbor"){
+    drawWorldScene();
+    drawHUD();
+  } else if(mode==="fishing"){
+    drawWorldScene();
+    drawFishingUI();
+  } else if(mode==="shop"){
+    drawShop();
+  } else if(mode==="log"){
+    drawLog();
+  } else if(mode==="result"){
+    drawWorldScene();
+    drawResult();
+  }
+
+  // transient message banner
+  if(msgTimer>0 && msg){
+    const w=Math.min(W-6, PX.measure(msg,1)+12);
+    const bx=Math.max(3, Math.min(W-3-w, Math.round(W/2-w/2)));
+    panel(bx, 2, w, 11, PANEL2, ACC);
+    tcc(msg, bx+w/2, 5, 1, ACC2);
+  }
+}
+
+/* =========================================================================
+   BOOT
+   ========================================================================= */
+if(!state.seenTut){
+  setMsg("WALK WITH A/D, PRESS E AT A SPOT", 360);
+  state.seenTut=true;
+  saveNow();
+}
+recompute();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

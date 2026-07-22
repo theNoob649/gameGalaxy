@@ -323,6 +323,27 @@ GAMES = [
         "blurb": "Crack the 4-color code in 10 guesses. Pegs hint how close you are.",
         "color": "#ec4899",
     },
+    {
+        "slug": "repair-shop",
+        "title": "The Repair Shop",
+        "category": "Cozy",
+        "blurb": "Fix broken radios, bikes and clocks in your pixel workshop. Autosaves everything, always.",
+        "color": "#e8863c",
+    },
+    {
+        "slug": "greenhaven",
+        "title": "Greenhaven",
+        "category": "Cozy",
+        "blurb": "Rebuild a settlement and scavenge past the infected. No losing, ever. Walks and autosaves.",
+        "color": "#6fae4a",
+    },
+    {
+        "slug": "deep-harbor",
+        "title": "Deep Harbor",
+        "category": "Cozy",
+        "blurb": "Fish the docks and rebuild the town. 60 species, no timers, no fail. Autosaves mid-cast.",
+        "color": "#3d7fb0",
+    },
 ]
 
 GAMES_BY_SLUG = {g["slug"]: g for g in GAMES}
@@ -343,11 +364,15 @@ def _thumb_url(slug):
 # Any device that hasn't seen this exact string before will see the update
 # popup once on their next visit. Once dismissed, the string is stored in
 # localStorage and they don't see it again until the next bump.
-SITE_VERSION = "2026-05-29.b"
+SITE_VERSION = "2026-07-21.a"
 
 UPDATE_NOTES = {
     "version": SITE_VERSION,
     "added": [
+        "New Cozy category with three persistent pixel-art games that autosave on every change and never punish you: The Repair Shop, Greenhaven, and Deep Harbor.",
+        "The Repair Shop: run a pixel workshop, fix radios, bikes, clocks and more across 30 items and 5 tool tiers.",
+        "Greenhaven: a no-fail settlement builder — walk your survivor around, build, and scavenge past the infected.",
+        "Deep Harbor: fish the docks and rebuild the town. 60 species, a collection log, and no timers of any kind.",
         "Sort dropdown next to the Category filter: Recommended, Newest, Oldest, A-Z, Z-A.",
         "This update popup. You'll see it once per device when the site updates, then never again until the next one.",
         "Casino category with four gambling games: Blackjack, Roulette, Slot Machine, Higher or Lower, Plinko.",
@@ -386,6 +411,7 @@ UPDATE_NOTES = {
 # this list are pushed to the bottom of the Recommended sort. Update this
 # list when the user passes along popularity data.
 RECOMMENDED_ORDER = [
+    "repair-shop", "greenhaven", "deep-harbor",
     "tetris", "snake", "twenty-forty-eight", "word-guess",
     "flap", "tower-defense", "chrome-dino", "asteroids", "pong",
     "minesweeper", "breakout", "space-invaders", "coal-clicker",
