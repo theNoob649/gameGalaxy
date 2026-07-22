@@ -1,0 +1,1703 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signal Station</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Fixed internal resolution 512x384, scaled up nearest-neighbour to ~1024x768. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 1024px;
+    max-width: 100%;   /* responsive inside the iframe */
+    height: auto;      /* preserve the 4:3 intrinsic ratio */
+    background: #050a12;
+  }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="512" height="384"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* ==========================================================================
+   SIGNAL STATION
+   A remote arctic research station you walk through, maintain and expand.
+   - Strictly top-down flat pixel art, 32px tiles, solid rectangles only.
+   - Everything persists through GG.save / GG.load, including mid-expedition
+     and mid-decode progress.
+   - The station is FROZEN IN TIME while you are away. All timing comes from
+     requestAnimationFrame deltas; no wall-clock, no offline progress, no
+     timers, no dailies, no fail state.
+   ========================================================================== */
+
+const SLUG = "signal-station";
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d", { alpha: false });
+const W = cv.width, H = cv.height;      // 512 x 384 internal resolution
+PX.setup(ctx);
+
+const TILE   = 32;
+/* The HUD is three rows tall: two rows of two system gauges (so each gauge
+   gets a wide, uncrowded slot) plus a resource row. */
+const HUD_H  = 78;
+const VIEW_Y = HUD_H;
+const VIEW_H = H - HUD_H;               // 306px of world viewport
+
+/* ----------------------------- palette ---------------------------------
+   ~16 cold blues & greens plus amber for terminal readouts. */
+const C = {
+  black : "#050a12",
+  deep  : "#0b1726",
+  ice0  : "#12233a",
+  ice1  : "#1b3550",
+  ice2  : "#27496b",
+  ice3  : "#3a6a94",
+  snow0 : "#6f93b0",
+  snow1 : "#9dc0d6",
+  snow2 : "#dbeaf4",
+  grn0  : "#12503c",
+  grn1  : "#1e7a58",
+  grn2  : "#39b184",
+  amb0  : "#7a4f10",
+  amb1  : "#c98a1c",
+  amb2  : "#ffcf5c",
+  metal : "#495c70",
+  metal2: "#7c92a6",
+  warn  : "#c9603f",
+};
+const TXT = C.snow2, DIM = C.snow0, AMB = C.amb2;
+
+/* ------------------------------ helpers -------------------------------- */
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* =========================== content tables ============================= */
+
+const SITES = [
+  { n: "FROZEN CACHE",      t: 1 },
+  { n: "WIND RIDGE",        t: 1 },
+  { n: "OLD SURVEY MAST",   t: 2 },
+  { n: "GLACIER TONGUE",    t: 2 },
+  { n: "BURIED SLED",       t: 3 },
+  { n: "ICE CAVE MOUTH",    t: 3 },
+  { n: "METEOR SCAR",       t: 4 },
+  { n: "SUNKEN CONVOY",     t: 4 },
+  { n: "BLUE SERAC FIELD",  t: 5 },
+  { n: "WHALEBONE FLATS",   t: 5 },
+  { n: "AURORA BASIN",      t: 6 },
+  { n: "DRIFT STATION 9",   t: 6 },
+  { n: "BLACK CREVASSE",    t: 7 },
+  { n: "POLAR NIGHT SHELF", t: 8 },
+  { n: "SIGNAL ORIGIN",     t: 9 },
+];
+
+/* Descriptions are kept to 24 characters or fewer so they always fit the
+   fabrication list row without touching the BUILD button. */
+const MODULES = [
+  { k: "rack",    n: "STORAGE RACK",       sup: 30,  sam: 1,  d: "HARVEST +2 SUPPLIES" },
+  { k: "tools",   n: "TOOL LOCKER",        sup: 45,  sam: 2,  d: "REPAIRS 25% FASTER" },
+  { k: "insul",   n: "INSULATION PANELS",  sup: 60,  sam: 2,  d: "ALL WEAR 15% SLOWER" },
+  { k: "tray",    n: "HYDROPONIC TRAY",    sup: 80,  sam: 3,  d: "HARVEST +3 SUPPLIES" },
+  { k: "cell",    n: "BACKUP CELL",        sup: 100, sam: 3,  d: "GENERATOR WEAR -30%" },
+  { k: "filter",  n: "SIGNAL FILTER",      sup: 120, sam: 4,  d: "DECODE: ONE LESS ROUND" },
+  { k: "treads",  n: "SNOWCAT TREADS",     sup: 140, sam: 4,  d: "SNOWCAT 25% FASTER" },
+  { k: "lamps",   n: "GROW LAMPS",         sup: 165, sam: 5,  d: "HARVEST +4 SUPPLIES" },
+  { k: "sled",    n: "CARGO SLED",         sup: 190, sam: 6,  d: "+2 FINDS PER SITE" },
+  { k: "antenna", n: "LONG RANGE MAST",    sup: 220, sam: 7,  d: "SCANS 40% FASTER" },
+  { k: "bench",   n: "MACHINE SHOP",       sup: 250, sam: 8,  d: "MODULE COSTS -15%" },
+  { k: "freeze",  n: "SAMPLE FREEZER",     sup: 290, sam: 9,  d: "ICE CORES +1 SAMPLE" },
+  { k: "seed",    n: "SEED VAULT",         sup: 330, sam: 10, d: "BEDS REGROW FASTER" },
+  { k: "relay",   n: "COMMS RELAY",        sup: 380, sam: 12, d: "DECODES REVEAL 2 SITES" },
+  { k: "drum",    n: "FUEL DEPOT",         sup: 430, sam: 14, d: "LARGER ICE FIELDS" },
+  { k: "lab",     n: "FIELD LAB",          sup: 490, sam: 16, d: "CRATES +2 SUPPLIES" },
+  { k: "heatx",   n: "HEAT EXCHANGER",     sup: 550, sam: 18, d: "HEATER WEAR -40%" },
+  { k: "dorm",    n: "CREW QUARTERS",      sup: 620, sam: 21, d: "REPAIRS 25% FASTER" },
+  { k: "obs",     n: "AURORA OBSERVATORY", sup: 700, sam: 25, d: "ALL WEAR 25% SLOWER" },
+  { k: "drill",   n: "DEEP CORE DRILL",    sup: 800, sam: 30, d: "ICE CORES +2 SAMPLES" },
+];
+
+const SYSDEF = {
+  gen : { n: "GENERATOR",   c3: "POWER OUTPUT" },
+  heat: { n: "HEATERS",     c3: "CLIMATE" },
+  rad : { n: "RADIO ARRAY", c3: "SIGNALS" },
+  grn : { n: "GREENHOUSE",  c3: "HARVEST" },
+};
+const SYSKEYS = ["gen", "heat", "rad", "grn"];
+
+/* ============================ station map =============================== */
+/* Tile ids */
+const T_SNOW = 0, T_FLOOR = 1, T_WALL = 2, T_DOOR = 3,
+      T_SOIL = 4, T_MACH = 5, T_CONS = 6, T_PLANT = 7, T_PAD = 8;
+
+const MW = 45, MH = 25;
+const MAP = new Uint8Array(MW * MH);
+const tileAt = (x, y) => (x < 0 || y < 0 || x >= MW || y >= MH) ? T_SNOW : MAP[y * MW + x];
+const setT = (x, y, v) => { if (x >= 0 && y >= 0 && x < MW && y < MH) MAP[y * MW + x] = v; };
+function fillT(x0, y0, x1, y1, v) {
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) setT(x, y, v);
+}
+
+const ROOMS = [
+  { n: "CONTROL",     x0: 3,  y0: 3,  x1: 11, y1: 9  },
+  { n: "GENERATOR",   x0: 13, y0: 3,  x1: 21, y1: 9  },
+  { n: "HEATERS",     x0: 23, y0: 3,  x1: 31, y1: 9  },
+  { n: "RADIO ARRAY", x0: 33, y0: 3,  x1: 41, y1: 9  },
+  { n: "GREENHOUSE",  x0: 3,  y0: 15, x1: 11, y1: 21 },
+  { n: "WORKSHOP",    x0: 13, y0: 15, x1: 21, y1: 21 },
+  { n: "HABITAT",     x0: 23, y0: 15, x1: 31, y1: 21 },
+  { n: "SNOWCAT BAY", x0: 33, y0: 15, x1: 41, y1: 21 },
+];
+
+const CONSOLES = [
+  { id: "status", x: 7,  y: 4,  label: "STATUS TERMINAL", act: "help"  },
+  { id: "gen",    x: 17, y: 7,  label: "GENERATOR",       act: "sys"   },
+  { id: "heat",   x: 27, y: 7,  label: "HEATERS",         act: "sys"   },
+  { id: "rad",    x: 37, y: 7,  label: "RADIO ARRAY",     act: "sys"   },
+  { id: "grn",    x: 7,  y: 18, label: "GREENHOUSE",      act: "sys"   },
+  { id: "shop",   x: 17, y: 18, label: "FABRICATION",     act: "build" },
+  { id: "bay",    x: 37, y: 18, label: "SNOWCAT BAY",     act: "sites" },
+];
+
+/* 20 module pads: 15 in the habitat lattice, 5 along the corridor. */
+const PADS = [];
+for (const py of [16, 18, 20]) for (const px of [23, 25, 27, 29, 31]) PADS.push({ x: px, y: py });
+for (const px of [4, 14, 24, 31, 41]) PADS.push({ x: px, y: 11 });
+
+(function buildStation() {
+  MAP.fill(T_SNOW);
+  fillT(2, 2, 42, 22, T_WALL);                       // station shell
+  for (const r of ROOMS) fillT(r.x0, r.y0, r.x1, r.y1, T_FLOOR);
+  fillT(3, 11, 41, 13, T_FLOOR);                     // spine corridor
+  for (const dx of [7, 17, 27, 37]) setT(dx, 10, T_DOOR);
+  for (const dx of [7, 17, 26, 37]) setT(dx, 14, T_DOOR);
+  // greenhouse soil + planters
+  fillT(3, 15, 11, 21, T_SOIL);
+  for (const py of [16, 20]) for (const px of [4, 5, 6, 8, 9, 10]) setT(px, py, T_PLANT);
+  // generator block
+  fillT(15, 4, 19, 5, T_MACH);
+  // boilers
+  for (const px of [24, 26, 28, 30]) fillT(px, 4, px, 5, T_MACH);
+  // radio dish
+  fillT(35, 4, 39, 5, T_MACH);
+  // parked snowcat
+  fillT(35, 16, 37, 17, T_MACH);
+  // workshop benches
+  fillT(14, 16, 16, 16, T_MACH); fillT(18, 16, 20, 16, T_MACH);
+  fillT(14, 20, 20, 20, T_MACH);
+  // control room crates
+  setT(3, 3, T_MACH); setT(4, 3, T_MACH); setT(11, 8, T_MACH); setT(11, 9, T_MACH);
+  for (const c of CONSOLES) setT(c.x, c.y, T_CONS);
+  for (const p of PADS) setT(p.x, p.y, T_PAD);
+})();
+
+function stationSolid(x, y) {
+  const t = tileAt(x, y);
+  return t === T_SNOW || t === T_WALL || t === T_MACH ||
+         t === T_CONS || t === T_PLANT || t === T_PAD;
+}
+
+/* =========================== persistent state =========================== */
+function freshState() {
+  return {
+    v: 1,
+    sys: {
+      gen : { c: 62, lvl: 1 },
+      heat: { c: 74, lvl: 1 },
+      rad : { c: 55, lvl: 1 },
+      grn : { c: 68, lvl: 1 },
+    },
+    res: { sup: 40, sam: 0 },
+    modules: {},                 // key -> true
+    sitesFound: 0,               // how many of SITES are revealed
+    visits: {},                  // site index -> completed runs
+    signal: null,                // { name, code } pending decode
+    scanP: 0,                    // 0..1 scan progress (persisted)
+    decode: null,                // mid-decode minigame progress
+    exped: null,                 // mid-expedition progress
+    harvP: 0, harvCd: 0,
+    player: { x: 7 * TILE + 7, y: 7 * TILE + 7, dir: 0 },
+    ui: { screen: "station", sys: "gen", sel: 0, page: 0, help: 0, back: "station" },
+    tut: { step: 0, active: true, done: false },
+    stats: { repairs: 0, decodes: 0, runs: 0, built: 0 },
+    seed: (Math.random() * 1e9) | 0,
+  };
+}
+
+/* Deep merge saved data over fresh defaults so new fields never break a
+   save written by an older build. */
+function merge(base, over) {
+  if (over === undefined) return base;
+  if (over === null || typeof over !== "object" || Array.isArray(over)) return over;
+  const out = Object.assign({}, base && typeof base === "object" && !Array.isArray(base) ? base : {});
+  for (const k in over) {
+    const b = out[k], o = over[k];
+    if (o && typeof o === "object" && !Array.isArray(o) &&
+        b && typeof b === "object" && !Array.isArray(b)) out[k] = merge(b, o);
+    else out[k] = o;
+  }
+  return out;
+}
+
+let S = merge(freshState(), GG.load(SLUG, null) || {});
+
+/* ---- sanity pass: a save can never leave the game in a broken screen ---- */
+(function sanitise() {
+  for (const k of SYSKEYS) {
+    const s = S.sys[k];
+    s.c = clamp(Number(s.c) || 0, 0, 100);
+    s.lvl = clamp(Math.round(Number(s.lvl) || 1), 1, 5);
+  }
+  S.res.sup = Math.max(0, Math.round(Number(S.res.sup) || 0));
+  S.res.sam = Math.max(0, Math.round(Number(S.res.sam) || 0));
+  S.sitesFound = clamp(Math.round(Number(S.sitesFound) || 0), 0, SITES.length);
+  S.scanP = clamp(Number(S.scanP) || 0, 0, 1);
+  S.harvP = clamp(Number(S.harvP) || 0, 0, 1);
+  S.harvCd = Math.max(0, Number(S.harvCd) || 0);
+  if (S.decode && (!Array.isArray(S.decode.target) || !Array.isArray(S.decode.opts))) S.decode = null;
+  if (S.exped && (!Array.isArray(S.exped.picks) || typeof S.exped.w !== "number")) S.exped = null;
+  const ok = ["station", "sys", "decode", "sites", "exped", "build", "help"];
+  if (ok.indexOf(S.ui.screen) < 0) S.ui.screen = "station";
+  if (S.ui.screen === "exped" && !S.exped) S.ui.screen = "station";
+  if (S.ui.screen === "decode" && !S.decode) S.ui.screen = "station";
+  if (!SYSDEF[S.ui.sys]) S.ui.sys = "gen";
+  if (ok.indexOf(S.ui.back) < 0 || S.ui.back === "help") S.ui.back = "station";
+  if (S.ui.back === "exped" && !S.exped) S.ui.back = "station";
+  if (S.ui.back === "decode" && !S.decode) S.ui.back = "station";
+  S.player.x = clamp(Number(S.player.x) || 0, 0, MW * TILE);
+  S.player.y = clamp(Number(S.player.y) || 0, 0, MH * TILE);
+  S.player.dir = clamp(Math.round(Number(S.player.dir) || 0), 0, 3);
+})();
+
+/* --------------------------- save scheduling ---------------------------
+   Never 60x/sec. Discrete actions save immediately; continuous movement
+   marks a "high" dirty flag flushed at most every 300ms; slow condition
+   drift marks a "low" flag flushed every 2s. */
+let dirtyHi = false, dirtyLo = false, tHi = 0, tLo = 0;
+function persist() { GG.save(SLUG, S); dirtyHi = dirtyLo = false; tHi = tLo = 0; }
+function touchMove() { dirtyHi = true; }
+function touchDrift() { dirtyLo = true; }
+function saveTick(dt) {
+  if (dirtyHi) { tHi += dt; if (tHi >= 0.3) persist(); return; }
+  if (dirtyLo) { tLo += dt; if (tLo >= 2.0) persist(); }
+}
+window.addEventListener("pagehide", () => { if (dirtyHi || dirtyLo) persist(); });
+window.addEventListener("blur",     () => { if (dirtyHi || dirtyLo) persist(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && (dirtyHi || dirtyLo)) persist();
+});
+
+/* --------------------------- module effects ---------------------------- */
+const has = k => !!S.modules[k];
+const moduleCount = () => MODULES.reduce((n, m) => n + (S.modules[m.k] ? 1 : 0), 0);
+
+function wearRate(key) {
+  let r = 0.085;                                   // % of condition per second
+  r *= Math.pow(0.88, S.sys[key].lvl - 1);
+  if (has("insul")) r *= 0.85;
+  if (has("obs"))   r *= 0.75;
+  if (key === "gen"  && has("cell"))  r *= 0.70;
+  if (key === "heat" && has("heatx")) r *= 0.60;
+  return r;
+}
+function repairRate() {
+  let r = 42;                                      // % per second held
+  if (has("tools")) r *= 1.25;
+  if (has("dorm"))  r *= 1.25;
+  return r;
+}
+function harvestYield() {
+  const g = S.sys.grn;
+  let y = 4 + g.lvl * 2;
+  if (has("rack"))  y += 2;
+  if (has("tray"))  y += 3;
+  if (has("lamps")) y += 4;
+  return Math.max(1, Math.round(y * (0.4 + 0.6 * g.c / 100)));
+}
+const harvestCool = () => (has("seed") ? 6 : 9);
+function scanTime() {
+  let t = 4.2;
+  t /= (1 + 0.15 * (S.sys.rad.lvl - 1));
+  if (has("antenna")) t /= 1.4;
+  t /= (0.55 + 0.45 * S.sys.rad.c / 100);
+  return t;
+}
+const decodeRounds = () => (has("filter") ? 2 : 3);
+const crateValue = t => 3 + Math.floor(t / 2) + (has("lab") ? 2 : 0);
+const coreValue  = () => 1 + (has("freeze") ? 1 : 0) + (has("drill") ? 2 : 0);
+function moduleCost(m) {
+  const f = has("bench") ? 0.85 : 1;
+  return { sup: Math.round(m.sup * f), sam: Math.round(m.sam * f) };
+}
+function upgradeCost(key) {
+  const l = S.sys[key].lvl;
+  return { sup: Math.round(50 * Math.pow(2, l - 1)), sam: 2 * l };
+}
+
+/* ============================== input =================================== */
+const held = {};
+let mouse = { x: 0, y: 0, over: false };
+let mouseHold = null;              // id of the hold-button currently pressed
+let btns = [];                     // rebuilt every frame during draw
+function addBtn(x, y, w, h, act, id) { btns.push({ x, y, w, h, act, id: id || null }); }
+function btnAt(mx, my) {
+  for (let i = btns.length - 1; i >= 0; i--) {
+    const b = btns[i];
+    if (mx >= b.x && mx < b.x + b.w && my >= b.y && my < b.y + b.h) return b;
+  }
+  return null;
+}
+function hoverBtn(x, y, w, h) {
+  return mouse.over && mouse.x >= x && mouse.x < x + w && mouse.y >= y && mouse.y < y + h;
+}
+function holding(id, keys) {
+  if (mouseHold === id) return true;
+  for (const k of keys) if (held[k]) return true;
+  return false;
+}
+
+window.addEventListener("keydown", e => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Tab", "Enter"].indexOf(e.key) >= 0) e.preventDefault();
+  held[k] = true;
+  if (!e.repeat) onPress(k);
+});
+window.addEventListener("keyup", e => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  held[k] = false;
+});
+window.addEventListener("blur", () => { for (const k in held) held[k] = false; mouseHold = null; });
+
+function toInternal(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) * W / r.width, y: (ev.clientY - r.top) * H / r.height };
+}
+cv.addEventListener("mousemove", ev => { const p = toInternal(ev); mouse.x = p.x; mouse.y = p.y; mouse.over = true; });
+cv.addEventListener("mouseleave", () => { mouse.over = false; mouseHold = null; });
+cv.addEventListener("mousedown", ev => {
+  ev.preventDefault();
+  const p = toInternal(ev); mouse.x = p.x; mouse.y = p.y; mouse.over = true;
+  const b = btnAt(p.x, p.y);
+  if (!b) return;
+  if (b.id) mouseHold = b.id;
+  if (b.act) b.act();
+});
+window.addEventListener("mouseup", () => { mouseHold = null; });
+cv.addEventListener("contextmenu", ev => ev.preventDefault());
+
+function axis() {
+  let dx = 0, dy = 0;
+  if (held["a"] || held["ArrowLeft"])  dx -= 1;
+  if (held["d"] || held["ArrowRight"]) dx += 1;
+  if (held["w"] || held["ArrowUp"])    dy -= 1;
+  if (held["s"] || held["ArrowDown"])  dy += 1;
+  return [dx, dy];
+}
+
+/* ============================== toasts ================================== */
+let toast = { t: 0, msg: "" };
+function say(msg) { toast.msg = msg; toast.t = 3.0; }
+
+/* ============================== tutorial ================================ */
+const TUT = [
+  { title: "MOVE",        target: null,     lines: ["USE W A S D OR THE ARROW KEYS", "TO WALK AROUND THE STATION."] },
+  { title: "GENERATOR",   target: "gen",    lines: ["FOLLOW THE AMBER MARKER TO THE", "GENERATOR AND PRESS E."] },
+  { title: "REPAIR",      target: null,     lines: ["HOLD E TO REPAIR THE GENERATOR", "UNTIL CONDITION REACHES 100%."] },
+  { title: "RADIO ARRAY", target: "rad",    lines: ["PRESS ESC, THEN WALK TO THE RADIO", "ARRAY AND HOLD S TO SCAN."] },
+  { title: "DECODE",      target: null,     lines: ["PRESS D TO DECODE THE SIGNAL.", "MATCH PATTERNS - MISSES ARE FREE."] },
+  { title: "SNOWCAT",     target: "bay",    lines: ["A NEW SITE IS ON THE MAP. GO TO", "THE SNOWCAT BAY AND PRESS E."] },
+  { title: "EXPEDITION",  target: null,     lines: ["DRIVE AND COLLECT CRATES AND ICE", "CORES, THEN RETURN TO THE PAD."] },
+  { title: "FABRICATION", target: "shop",   lines: ["SAMPLES UNLOCK MODULES. VISIT THE", "WORKSHOP AND BUILD YOUR FIRST."] },
+];
+function tutStep() { return (S.tut.active && !S.tut.done) ? TUT[S.tut.step] : null; }
+function tutAdvance(fromStep) {
+  if (!S.tut.active || S.tut.done) return;
+  if (S.tut.step !== fromStep) return;
+  S.tut.step++;
+  if (S.tut.step >= TUT.length) { S.tut.done = true; S.tut.active = false; say("TUTORIAL COMPLETE"); }
+  persist();
+}
+function tutSkip() {
+  if (!S.tut.active || S.tut.done) return;
+  S.tut.active = false; S.tut.done = true;
+  say("TUTORIAL SKIPPED - H FOR HELP");
+  persist();
+}
+function tutReplay() {
+  S.tut.active = true; S.tut.done = false; S.tut.step = 0;
+  S.ui.screen = "station"; say("TUTORIAL RESTARTED"); persist();
+}
+
+/* ========================== screen navigation =========================== */
+function goto(scr) { S.ui.screen = scr; persist(); }
+function openHelp() {
+  if (S.ui.screen === "help") { S.ui.screen = S.ui.back || "station"; persist(); return; }
+  S.ui.back = (S.ui.screen === "exped") ? "exped" : S.ui.screen;
+  S.ui.screen = "help"; persist();
+}
+function closeScreen() {
+  if (S.ui.screen === "help") { S.ui.screen = S.ui.back || "station"; persist(); return; }
+  if (S.ui.screen === "exped") { say("DRIVE TO THE BLUE PAD TO RETURN"); return; }
+  S.ui.screen = "station"; persist();
+}
+
+/* =========================== decode minigame ============================ */
+/* Eight distinguishable 5-bar waveform symbols. */
+const SYMS = [
+  [1, 3, 1, 3, 1], [3, 1, 3, 1, 3], [1, 2, 3, 2, 1], [3, 2, 1, 2, 3],
+  [1, 1, 3, 3, 1], [3, 3, 1, 1, 3], [2, 3, 2, 3, 2], [1, 3, 3, 3, 1],
+];
+function randSeq(rng, n) { const a = []; for (let i = 0; i < n; i++) a.push((rng() * SYMS.length) | 0); return a; }
+function seqEq(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; }
+
+function buildRound(dec) {
+  const rng = mulberry32(dec.seed + dec.round * 7919);
+  const n = 5;
+  dec.target = randSeq(rng, n);
+  const opts = [dec.target.slice()];
+  let guard = 0;
+  while (opts.length < 3 && guard++ < 200) {
+    const v = dec.target.slice();
+    const spots = 1 + ((rng() * 2) | 0);
+    for (let i = 0; i < spots; i++) {
+      const p = (rng() * n) | 0;
+      v[p] = (v[p] + 1 + ((rng() * (SYMS.length - 1)) | 0)) % SYMS.length;
+    }
+    if (!opts.some(o => seqEq(o, v))) opts.push(v);
+  }
+  while (opts.length < 3) opts.push(randSeq(rng, n));
+  // shuffle, remember which one is right
+  for (let i = opts.length - 1; i > 0; i--) { const j = (rng() * (i + 1)) | 0; const t = opts[i]; opts[i] = opts[j]; opts[j] = t; }
+  dec.opts = opts;
+  dec.correct = opts.findIndex(o => seqEq(o, dec.target));
+  if (dec.correct < 0) { dec.opts[0] = dec.target.slice(); dec.correct = 0; }
+  dec.msg = "";
+}
+function startDecode() {
+  if (!S.signal) { say("NO SIGNAL TO DECODE"); return; }
+  S.decode = {
+    name: S.signal.name, seed: (S.seed + S.stats.decodes * 4013 + 17) | 0,
+    round: 0, rounds: decodeRounds(), target: [], opts: [], correct: 0, msg: "",
+  };
+  buildRound(S.decode);
+  S.ui.screen = "decode";
+  persist();
+}
+function decodePick(i) {
+  const d = S.decode; if (!d) return;
+  if (i !== d.correct) { d.msg = "MISMATCH - LOOK AGAIN. NO PENALTY."; persist(); return; }
+  d.round++;
+  if (d.round < d.rounds) { buildRound(d); d.msg = "LOCKED. NEXT BAND..."; persist(); return; }
+  finishDecode();
+}
+function finishDecode() {
+  S.decode = null; S.signal = null; S.scanP = 0;
+  S.stats.decodes++;
+  let reveal = 1 + (has("relay") ? 1 : 0);
+  const names = [];
+  while (reveal-- > 0 && S.sitesFound < SITES.length) { names.push(SITES[S.sitesFound].n); S.sitesFound++; }
+  if (names.length) say("SITE FOUND: " + names[0]);
+  else { S.res.sam += 3; say("ARCHIVE SIGNAL DECODED  +3 SAM"); }
+  S.ui.screen = "station";
+  const st = S.tut.step;
+  persist();
+  if (st === 4) tutAdvance(4);
+}
+
+/* =========================== expedition field =========================== */
+/* Tiles: 0 snow, 1 packed ice, 2 deep snow, 3 crevasse, 4 rock, 5 pad */
+function genFieldTiles(w, h, seed) {
+  const rng = mulberry32(seed);
+  const t = new Uint8Array(w * h);
+  const set = (x, y, v) => { if (x > 0 && y > 0 && x < w - 1 && y < h - 1) t[y * w + x] = v; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+    t[y * w + x] = (x === 0 || y === 0 || x === w - 1 || y === h - 1) ? 4 : 0;
+
+  function blob(kind, n, len) {
+    for (let i = 0; i < n; i++) {
+      let x = 1 + ((rng() * (w - 2)) | 0), y = 1 + ((rng() * (h - 2)) | 0);
+      for (let s = 0; s < len; s++) {
+        set(x, y, kind);
+        const d = (rng() * 4) | 0;
+        x += d === 0 ? 1 : d === 1 ? -1 : 0;
+        y += d === 2 ? 1 : d === 3 ? -1 : 0;
+        x = clamp(x, 1, w - 2); y = clamp(y, 1, h - 2);
+      }
+    }
+  }
+  blob(1, 5 + ((rng() * 4) | 0), 22);      // packed ice
+  blob(2, 5 + ((rng() * 4) | 0), 18);      // deep snow
+  blob(3, 4 + ((rng() * 4) | 0), 10);      // crevasses
+  blob(4, 3 + ((rng() * 3) | 0), 6);       // rock outcrops
+
+  const sx = w >> 1, sy = h - 3;
+  for (let y = sy - 1; y <= sy + 1; y++) for (let x = sx - 1; x <= sx + 1; x++) set(x, y, 0);
+  t[sy * w + sx] = 5;
+  return { w, h, t, sx, sy, seed };
+}
+const fieldSolid = (f, x, y) => {
+  if (x < 0 || y < 0 || x >= f.w || y >= f.h) return true;
+  const v = f.t[y * f.w + x];
+  return v === 3 || v === 4;
+};
+function reachable(f) {
+  const seen = new Uint8Array(f.w * f.h);
+  const st = [[f.sx, f.sy]]; const out = [];
+  seen[f.sy * f.w + f.sx] = 1;
+  while (st.length) {
+    const [x, y] = st.pop(); out.push([x, y]);
+    const nb = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+    for (const [nx, ny] of nb) {
+      if (nx < 0 || ny < 0 || nx >= f.w || ny >= f.h) continue;
+      const i = ny * f.w + nx;
+      if (seen[i] || fieldSolid(f, nx, ny)) continue;
+      seen[i] = 1; st.push([nx, ny]);
+    }
+  }
+  return out;
+}
+function startExpedition(si) {
+  const site = SITES[si];
+  const big = has("drum") ? 3 : 0;
+  const w = Math.min(34, 20 + site.t + big);
+  const h = Math.min(24, 14 + Math.floor(site.t * 0.8) + big);
+  const seed = ((S.seed + si * 7717 + S.stats.runs * 131 + 5) | 0) >>> 0;
+  const f = genFieldTiles(w, h, seed);
+  const rng = mulberry32(seed ^ 0x9e3779b9);
+  const cells = reachable(f).filter(([x, y]) => Math.abs(x - f.sx) + Math.abs(y - f.sy) > 3);
+  let count = 5 + site.t + (has("sled") ? 2 : 0);
+  count = Math.min(count, cells.length);
+  const picks = []; const used = {};
+  let guard = 0;
+  while (picks.length < count && guard++ < 4000) {
+    const c = cells[(rng() * cells.length) | 0];
+    const key = c[0] + "," + c[1];
+    if (used[key]) continue;
+    used[key] = 1;
+    picks.push({ x: c[0], y: c[1], k: rng() < 0.58 ? "sup" : "sam" });
+  }
+  S.exped = {
+    si, seed, w, h,
+    x: f.sx * TILE + 6, y: f.sy * TILE + 6, dir: 1,
+    picks, taken: {}, sup: 0, sam: 0,
+  };
+  field = f;
+  S.ui.screen = "exped";
+  persist();
+  if (S.tut.step === 5) tutAdvance(5);
+}
+let field = null;                       // regenerated (deterministically) on demand
+function ensureField() {
+  const e = S.exped;
+  if (!e) { field = null; return; }
+  if (!field || field.w !== e.w || field.h !== e.h || field.seed !== e.seed) {
+    field = genFieldTiles(e.w, e.h, e.seed);
+  }
+}
+function finishExpedition() {
+  const e = S.exped; if (!e) return;
+  S.res.sup += e.sup; S.res.sam += e.sam;
+  S.visits[e.si] = (S.visits[e.si] || 0) + 1;
+  S.stats.runs++;
+  S.player.x = 37 * TILE + 7; S.player.y = 19 * TILE + 7; S.player.dir = 0;
+  S.exped = null; field = null;
+  S.ui.screen = "station";
+  say("RECOVERED " + e.sup + " SUP AND " + e.sam + " SAM");
+  const st = S.tut.step;
+  persist();
+  if (st === 6) tutAdvance(6);
+}
+
+/* ============================== actions ================================= */
+function tryUpgrade(key) {
+  const s = S.sys[key];
+  if (s.lvl >= 5) { say("ALREADY AT MAXIMUM LEVEL"); return; }
+  const c = upgradeCost(key);
+  if (S.res.sup < c.sup || S.res.sam < c.sam) { say("NOT ENOUGH MATERIALS"); return; }
+  S.res.sup -= c.sup; S.res.sam -= c.sam; s.lvl++;
+  s.c = Math.min(100, s.c + 12);
+  say(SYSDEF[key].n + " UPGRADED TO LEVEL " + s.lvl);
+  persist();
+}
+function tryBuild(i) {
+  const m = MODULES[i];
+  if (S.modules[m.k]) { say("ALREADY BUILT"); return; }
+  const c = moduleCost(m);
+  if (S.res.sup < c.sup || S.res.sam < c.sam) { say("NOT ENOUGH MATERIALS"); return; }
+  S.res.sup -= c.sup; S.res.sam -= c.sam;
+  S.modules[m.k] = true; S.stats.built++;
+  say("BUILT " + m.n);
+  const st = S.tut.step;
+  persist();
+  if (st === 7) tutAdvance(7);
+}
+function interact() {
+  const c = nearConsole();
+  if (!c) return;
+  if (c.act === "help") { openHelp(); return; }
+  if (c.act === "sys")  { S.ui.sys = c.id; goto("sys"); if (S.tut.step === 1 && c.id === "gen") tutAdvance(1); return; }
+  if (c.act === "build") { S.ui.sel = firstUnbuilt(); S.ui.page = Math.floor(S.ui.sel / 3); goto("build"); return; }
+  if (c.act === "sites") { S.ui.sel = 0; S.ui.page = 0; goto("sites"); return; }
+}
+function firstUnbuilt() {
+  for (let i = 0; i < MODULES.length; i++) if (!S.modules[MODULES[i].k]) return i;
+  return MODULES.length - 1;
+}
+function playerTile() {
+  return [Math.floor((S.player.x + 9) / TILE), Math.floor((S.player.y + 9) / TILE)];
+}
+function promptLabel(c) {
+  let label = "[E]  " + c.label;
+  if (SYSDEF[c.id]) label += "  " + Math.round(S.sys[c.id].c) + "%";
+  return label;
+}
+function nearConsole() {
+  const [tx, ty] = playerTile();
+  let best = null, bd = 99;
+  for (const c of CONSOLES) {
+    const d = Math.max(Math.abs(c.x - tx), Math.abs(c.y - ty));
+    if (d <= 1 && d < bd) { bd = d; best = c; }
+  }
+  return best;
+}
+
+/* ============================ key dispatch ============================== */
+function onPress(k) {
+  if (k === "h" || k === "?" || k === "/") { openHelp(); return; }
+  const scr = S.ui.screen;
+
+  if (scr === "station") {
+    if (k === "e" || k === "Enter") interact();
+    else if (k === "Tab") tutSkip();
+    return;
+  }
+  if (scr === "sys") {
+    if (k === "Escape" || k === "Backspace") closeScreen();
+    else if (k === "u") tryUpgrade(S.ui.sys);
+    else if (k === "d" && S.ui.sys === "rad" && S.signal) startDecode();
+    else if (k === "Tab") tutSkip();
+    return;
+  }
+  if (scr === "decode") {
+    if (k === "Escape" || k === "Backspace") closeScreen();
+    else if (k === "1" || k === "2" || k === "3") decodePick(parseInt(k, 10) - 1);
+    return;
+  }
+  if (scr === "build" || scr === "sites") {
+    const n = scr === "build" ? MODULES.length : SITES.length;
+    if (k === "Escape" || k === "Backspace") { closeScreen(); return; }
+    if (k === "w" || k === "ArrowUp")   { S.ui.sel = (S.ui.sel + n - 1) % n; S.ui.page = Math.floor(S.ui.sel / 3); persist(); return; }
+    if (k === "s" || k === "ArrowDown") { S.ui.sel = (S.ui.sel + 1) % n;     S.ui.page = Math.floor(S.ui.sel / 3); persist(); return; }
+    if (k === "Enter" || k === "e" || k === " ") {
+      if (scr === "build") tryBuild(S.ui.sel);
+      else if (S.ui.sel < S.sitesFound) startExpedition(S.ui.sel);
+      else say("SITE NOT DISCOVERED YET");
+      return;
+    }
+    return;
+  }
+  if (scr === "exped") {
+    if (k === "e" || k === "Enter") {
+      ensureField();
+      const e = S.exped;
+      const tx = Math.floor((e.x + CBOX / 2) / TILE), ty = Math.floor((e.y + CBOX / 2) / TILE);
+      const inside = field && tx >= 0 && ty >= 0 && tx < field.w && ty < field.h;
+      if (inside && field.t[ty * field.w + tx] === 5) finishExpedition();
+      else say("DRIVE TO THE BLUE PAD TO RETURN");
+    } else if (k === "Escape") closeScreen();
+    return;
+  }
+  if (scr === "help") {
+    if (k === "Escape" || k === "Backspace") closeScreen();
+    else if (k === "a" || k === "ArrowLeft")  { S.ui.help = (S.ui.help + HELP.length - 1) % HELP.length; persist(); }
+    else if (k === "d" || k === "ArrowRight") { S.ui.help = (S.ui.help + 1) % HELP.length; persist(); }
+    else if (k === "t") tutReplay();
+    return;
+  }
+}
+
+/* ============================== update ================================== */
+const BOX = 18;            // player collision box
+const CBOX = 22;           // snowcat collision box
+
+function moveEntity(e, dx, dy, box, solidFn) {
+  if (dx) {
+    const nx = e.x + dx;
+    if (freeAt(nx, e.y, box, solidFn)) e.x = nx;
+  }
+  if (dy) {
+    const ny = e.y + dy;
+    if (freeAt(e.x, ny, box, solidFn)) e.y = ny;
+  }
+}
+function freeAt(x, y, box, solidFn) {
+  const pts = [[x, y], [x + box - 1, y], [x, y + box - 1], [x + box - 1, y + box - 1]];
+  for (const [px, py] of pts) if (solidFn(Math.floor(px / TILE), Math.floor(py / TILE))) return false;
+  return true;
+}
+
+let anim = 0, wasMoving = false, lastTileKey = "", moveTotal = 0;
+
+function degrade(dt, scale) {
+  let changed = false;
+  for (const k of SYSKEYS) {
+    const s = S.sys[k];
+    const nc = Math.max(15, s.c - wearRate(k) * dt * scale);   // never below 15%
+    if (nc !== s.c) { s.c = nc; changed = true; }
+  }
+  if (changed) touchDrift();
+}
+
+function update(dt) {
+  if (toast.t > 0) toast.t = Math.max(0, toast.t - dt);
+  const scr = S.ui.screen;
+
+  if (scr === "station") { updateStation(dt); degrade(dt, 1); }
+  else if (scr === "exped") { updateExped(dt); degrade(dt, 0.5); }
+  else if (scr === "sys") updateSys(dt);
+
+  if (S.harvCd > 0 && (scr === "station" || scr === "sys" || scr === "exped")) {
+    S.harvCd = Math.max(0, S.harvCd - dt);
+    touchDrift();
+  }
+  saveTick(dt);
+}
+
+function updateStation(dt) {
+  const [ax, ay] = axis();
+  const sp = 104 * dt;
+  const p = S.player;
+  if (ax || ay) {
+    const n = (ax && ay) ? 0.7071 : 1;
+    moveEntity(p, ax * sp * n, ay * sp * n, BOX, stationSolid);
+    p.dir = ay > 0 ? 0 : ay < 0 ? 1 : ax < 0 ? 2 : 3;
+    anim += dt * 7;
+    moveTotal += sp;
+    wasMoving = true;
+    touchMove();
+    const [tx, ty] = playerTile();
+    const key = tx + "," + ty;
+    if (key !== lastTileKey) { lastTileKey = key; touchMove(); }
+    if (S.tut.step === 0 && S.tut.active && !S.tut.done && moveTotal > 90) tutAdvance(0);
+  } else {
+    anim = 0;
+    if (wasMoving) { wasMoving = false; persist(); }
+  }
+}
+
+function updateSys(dt) {
+  const key = S.ui.sys, s = S.sys[key];
+  // Repair: hold E (or press-and-hold on the condition card).
+  if (holding("repair", ["e"]) && s.c < 100) {
+    const before = s.c;
+    s.c = Math.min(100, s.c + repairRate() * dt);
+    touchDrift();
+    if (before < 100 && s.c >= 100) {
+      s.c = 100; S.stats.repairs++;
+      say(SYSDEF[key].n + " FULLY REPAIRED");
+      const st = S.tut.step;
+      persist();
+      if (st === 2 && key === "gen") tutAdvance(2);
+    }
+  }
+  // Radio scanning
+  if (key === "rad") {
+    if (!S.signal && holding("scan", ["s"])) {
+      S.scanP = Math.min(1, S.scanP + dt / scanTime());
+      touchDrift();
+      if (S.scanP >= 1) {
+        S.scanP = 1;
+        S.signal = { name: "CARRIER " + (100 + (((S.seed + S.stats.decodes * 37) % 800) | 0)) };
+        say("SIGNAL ACQUIRED - PRESS D");
+        const st = S.tut.step;
+        persist();
+        if (st === 3) tutAdvance(3);
+      }
+    }
+  }
+  // Greenhouse harvesting
+  if (key === "grn") {
+    if (S.harvCd <= 0 && holding("harvest", [" "])) {
+      S.harvP = Math.min(1, S.harvP + dt / 1.6);
+      touchDrift();
+      if (S.harvP >= 1) {
+        const y = harvestYield();
+        S.res.sup += y; S.harvP = 0; S.harvCd = harvestCool();
+        say("HARVESTED " + y + " SUPPLIES");
+        persist();
+      }
+    } else if (!holding("harvest", [" "]) && S.harvP > 0) {
+      S.harvP = Math.max(0, S.harvP - dt * 0.6);
+      touchDrift();
+    }
+  }
+}
+
+function updateExped(dt) {
+  ensureField();
+  const e = S.exped; if (!e || !field) { S.ui.screen = "station"; return; }
+  const [ax, ay] = axis();
+  const cx = Math.floor((e.x + CBOX / 2) / TILE), cy = Math.floor((e.y + CBOX / 2) / TILE);
+  const under = (cx >= 0 && cy >= 0 && cx < field.w && cy < field.h) ? field.t[cy * field.w + cx] : 0;
+  let mult = under === 1 ? 1.3 : under === 2 ? 0.55 : 1;
+  let base = 118 * (has("treads") ? 1.25 : 1);
+  const sp = base * mult * dt;
+  if (ax || ay) {
+    const n = (ax && ay) ? 0.7071 : 1;
+    moveEntity(e, ax * sp * n, ay * sp * n, CBOX, (x, y) => fieldSolid(field, x, y));
+    e.dir = ay > 0 ? 0 : ay < 0 ? 1 : ax < 0 ? 2 : 3;
+    anim += dt * 9;
+    wasMoving = true;
+    touchMove();
+  } else {
+    anim = 0;
+    if (wasMoving) { wasMoving = false; persist(); }
+  }
+  // pickups
+  const site = SITES[e.si];
+  for (let i = 0; i < e.picks.length; i++) {
+    if (e.taken[i]) continue;
+    const p = e.picks[i];
+    const px = p.x * TILE + 16, py = p.y * TILE + 16;
+    if (Math.abs(px - (e.x + CBOX / 2)) < 20 && Math.abs(py - (e.y + CBOX / 2)) < 20) {
+      e.taken[i] = 1;
+      if (p.k === "sup") { const v = crateValue(site.t); e.sup += v; say("SUPPLY CRATE  +" + v); }
+      else { const v = coreValue(); e.sam += v; say("ICE CORE  +" + v + " SAMPLE"); }
+      persist();
+    }
+  }
+}
+
+/* =============================== drawing ================================ */
+function panel(x, y, w, h, fill, border) {
+  PX.px(ctx, x, y, w, h, border || C.ice2);
+  PX.px(ctx, x + 2, y + 2, w - 4, h - 4, fill || C.ice0);
+}
+function meter(x, y, w, h, t, col) {
+  PX.px(ctx, x, y, w, h, C.deep);
+  PX.px(ctx, x + 1, y + 1, w - 2, h - 2, C.ice0);
+  const fw = Math.round((w - 4) * clamp(t, 0, 1));
+  if (fw > 0) PX.px(ctx, x + 2, y + 2, fw, h - 4, col);
+}
+function condCol(c) { return c > 60 ? C.grn2 : c > 32 ? C.amb2 : C.warn; }
+function wrap(str, maxW, s) {
+  const words = String(str).split(" ");
+  const out = []; let cur = "";
+  for (const w of words) {
+    const t = cur ? cur + " " + w : w;
+    if (PX.measure(t, s) <= maxW) cur = t;
+    else { if (cur) out.push(cur); cur = w; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function card(x, y, w, h, title, right) {
+  panel(x, y, w, h, C.ice0, C.ice2);
+  PX.px(ctx, x + 2, y + 2, w - 4, 2, C.ice1);
+  PX.text(ctx, title, x + 14, y + 10, 2, AMB);
+  if (right) PX.textRight(ctx, right, x + w - 14, y + 10, 2, DIM);
+}
+
+/* ------------------------------- sprites ------------------------------- */
+function drawPerson(x, y, dir, frame) {
+  // x,y = top-left of the 18px collision box; sprite is 20x28 sitting on it.
+  const sx = Math.round(x - 1), sy = Math.round(y - 10);
+  const coat = C.grn1, coatD = C.grn0, hood = C.amb1, skin = C.snow1, boot = C.ice0;
+  const swing = frame === 1 ? 2 : frame === 2 ? -2 : 0;
+  // legs
+  PX.px(ctx, sx + 4, sy + 21 + (swing > 0 ? 1 : 0), 5, 7, boot);
+  PX.px(ctx, sx + 11, sy + 21 + (swing < 0 ? 1 : 0), 5, 7, boot);
+  // torso
+  PX.px(ctx, sx + 2, sy + 10, 16, 12, coat);
+  PX.px(ctx, sx + 2, sy + 19, 16, 3, coatD);
+  // arms
+  if (dir === 2) PX.px(ctx, sx + 0, sy + 11 + swing, 4, 9, coatD);
+  else if (dir === 3) PX.px(ctx, sx + 16, sy + 11 + swing, 4, 9, coatD);
+  else { PX.px(ctx, sx + 0, sy + 11 + swing, 3, 9, coatD); PX.px(ctx, sx + 17, sy + 11 - swing, 3, 9, coatD); }
+  // hood + head
+  PX.px(ctx, sx + 3, sy + 0, 14, 12, hood);
+  if (dir === 0) {
+    PX.px(ctx, sx + 6, sy + 3, 8, 7, skin);
+    PX.px(ctx, sx + 7, sy + 5, 2, 2, C.deep);
+    PX.px(ctx, sx + 11, sy + 5, 2, 2, C.deep);
+  } else if (dir === 1) {
+    PX.px(ctx, sx + 5, sy + 2, 10, 8, C.amb0);
+  } else if (dir === 2) {
+    PX.px(ctx, sx + 4, sy + 3, 6, 7, skin);
+    PX.px(ctx, sx + 5, sy + 5, 2, 2, C.deep);
+  } else {
+    PX.px(ctx, sx + 10, sy + 3, 6, 7, skin);
+    PX.px(ctx, sx + 13, sy + 5, 2, 2, C.deep);
+  }
+}
+/* Drawn centred on (cx, cy) so it always lines up with its collision box. */
+function drawSnowcat(cx, cy, dir, frame) {
+  const body = C.amb1, bodyD = C.amb0, glass = C.ice3, tread = C.ice0, treadL = C.metal2;
+  const vert = (dir === 0 || dir === 1);
+  const w = vert ? 28 : 32, h = vert ? 32 : 28;
+  const bx = Math.round(cx - w / 2), by = Math.round(cy - h / 2);
+  if (vert) {
+    PX.px(ctx, bx, by, 7, h, tread);
+    PX.px(ctx, bx + 21, by, 7, h, tread);
+    for (let i = 0; i < 5; i++) {
+      const yy = by + ((i * 7 + Math.floor(frame * 3)) % (h - 3));
+      PX.px(ctx, bx, yy, 7, 2, treadL);
+      PX.px(ctx, bx + 21, yy, 7, 2, treadL);
+    }
+    PX.px(ctx, bx + 6, by + 3, 16, h - 6, body);
+    PX.px(ctx, bx + 6, by + 3, 16, 3, bodyD);
+    if (dir === 0) { PX.px(ctx, bx + 8, by + h - 14, 12, 8, glass); PX.px(ctx, bx + 7, by + h - 4, 4, 3, C.amb2); PX.px(ctx, bx + 17, by + h - 4, 4, 3, C.amb2); }
+    else { PX.px(ctx, bx + 8, by + 6, 12, 8, glass); PX.px(ctx, bx + 7, by + 1, 4, 3, C.amb2); PX.px(ctx, bx + 17, by + 1, 4, 3, C.amb2); }
+  } else {
+    PX.px(ctx, bx, by, w, 7, tread);
+    PX.px(ctx, bx, by + 21, w, 7, tread);
+    for (let i = 0; i < 5; i++) {
+      const xx = bx + ((i * 7 + Math.floor(frame * 3)) % (w - 3));
+      PX.px(ctx, xx, by, 2, 7, treadL);
+      PX.px(ctx, xx, by + 21, 2, 7, treadL);
+    }
+    PX.px(ctx, bx + 3, by + 6, w - 6, 16, body);
+    PX.px(ctx, bx + 3, by + 6, w - 6, 3, bodyD);
+    if (dir === 3) { PX.px(ctx, bx + w - 15, by + 9, 10, 10, glass); PX.px(ctx, bx + w - 4, by + 8, 3, 4, C.amb2); PX.px(ctx, bx + w - 4, by + 17, 3, 4, C.amb2); }
+    else { PX.px(ctx, bx + 5, by + 9, 10, 10, glass); PX.px(ctx, bx + 1, by + 8, 3, 4, C.amb2); PX.px(ctx, bx + 1, by + 17, 3, 4, C.amb2); }
+  }
+}
+
+/* ---------------------------- station tiles ---------------------------- */
+function drawStationTile(t, sx, sy, tx, ty) {
+  const n = (tx * 7 + ty * 13) % 5;
+  switch (t) {
+    case T_SNOW:
+      PX.px(ctx, sx, sy, TILE, TILE, C.snow0);
+      PX.px(ctx, sx + 4 + n * 3, sy + 6, 6, 3, C.snow1);
+      PX.px(ctx, sx + 18, sy + 20 - n * 2, 8, 3, C.snow1);
+      break;
+    case T_FLOOR:
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice1);
+      PX.px(ctx, sx, sy, TILE, 2, C.ice0);
+      PX.px(ctx, sx, sy, 2, TILE, C.ice0);
+      PX.px(ctx, sx + 12, sy + 12, 8, 8, C.ice2);
+      break;
+    case T_WALL:
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice2);
+      PX.px(ctx, sx + 3, sy + 3, TILE - 6, TILE - 6, C.ice1);
+      PX.px(ctx, sx + 5, sy + 5, 3, 3, C.metal2);
+      PX.px(ctx, sx + TILE - 8, sy + TILE - 8, 3, 3, C.metal2);
+      break;
+    case T_DOOR:
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice3);
+      PX.px(ctx, sx, sy + 12, TILE, 8, C.amb0);
+      PX.px(ctx, sx + 4, sy + 14, 6, 4, C.amb2);
+      PX.px(ctx, sx + 22, sy + 14, 6, 4, C.amb2);
+      break;
+    case T_SOIL:
+      PX.px(ctx, sx, sy, TILE, TILE, C.grn0);
+      PX.px(ctx, sx + 3 + n * 4, sy + 8, 4, 4, C.grn1);
+      PX.px(ctx, sx + 20, sy + 22 - n * 2, 4, 4, C.grn1);
+      break;
+    case T_PLANT:
+      PX.px(ctx, sx, sy, TILE, TILE, C.grn0);
+      PX.px(ctx, sx + 2, sy + 2, TILE - 4, TILE - 4, C.metal);
+      PX.px(ctx, sx + 5, sy + 5, TILE - 10, TILE - 10, C.grn1);
+      PX.px(ctx, sx + 8, sy + 7, 6, 6, C.grn2);
+      PX.px(ctx, sx + 16, sy + 14, 8, 6, C.grn2);
+      break;
+    case T_MACH:
+      PX.px(ctx, sx, sy, TILE, TILE, C.metal);
+      PX.px(ctx, sx, sy, TILE, 5, C.metal2);
+      PX.px(ctx, sx + 4, sy + 10, 8, 8, C.ice0);
+      PX.px(ctx, sx + 20, sy + 10, 8, 8, C.ice0);
+      PX.px(ctx, sx, sy + TILE - 3, TILE, 3, C.ice0);
+      break;
+    case T_CONS:
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice1);
+      PX.px(ctx, sx + 2, sy + 6, TILE - 4, TILE - 8, C.metal);
+      PX.px(ctx, sx + 5, sy + 9, TILE - 10, 12, C.amb0);
+      PX.px(ctx, sx + 7, sy + 11, 6, 2, C.amb2);
+      PX.px(ctx, sx + 7, sy + 15, 12, 2, C.amb2);
+      PX.px(ctx, sx + 5, sy + TILE - 6, TILE - 10, 3, C.metal2);
+      break;
+    case T_PAD:
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice1);
+      PX.px(ctx, sx + 2, sy + 2, TILE - 4, TILE - 4, C.ice0);
+      PX.px(ctx, sx + 2, sy + 2, 8, 3, C.amb0);
+      PX.px(ctx, sx + TILE - 10, sy + 2, 8, 3, C.amb0);
+      PX.px(ctx, sx + 2, sy + TILE - 5, 8, 3, C.amb0);
+      PX.px(ctx, sx + TILE - 10, sy + TILE - 5, 8, 3, C.amb0);
+      break;
+  }
+}
+function drawModuleOnPad(idx, sx, sy) {
+  const cols = [C.grn1, C.ice3, C.metal2, C.amb1];
+  const col = cols[idx % cols.length];
+  PX.px(ctx, sx + 3, sy + 3, TILE - 6, TILE - 6, C.metal);
+  PX.px(ctx, sx + 5, sy + 5, TILE - 10, TILE - 10, col);
+  PX.px(ctx, sx + 9, sy + 9, 6, 6, C.amb2);
+  PX.px(ctx, sx + 17, sy + 16, 6, 5, C.ice0);
+  PX.px(ctx, sx + 3, sy + TILE - 6, TILE - 6, 3, C.ice0);
+}
+
+/* ------------------------------ world view ----------------------------- */
+function camFor(px, py, mapW, mapH) {
+  let cx = Math.round(px - W / 2), cy = Math.round(py - VIEW_H / 2);
+  const maxX = mapW * TILE - W, maxY = mapH * TILE - VIEW_H;
+  cx = maxX <= 0 ? Math.round(maxX / 2) : clamp(cx, 0, maxX);
+  cy = maxY <= 0 ? Math.round(maxY / 2) : clamp(cy, 0, maxY);
+  return [cx, cy];
+}
+
+/* ---------------------------- room name plates -------------------------
+   Plates are world-space objects drawn through the camera transform, so they
+   must be positioned defensively:
+     * the box is sized once from PX.measure(fullName) + padding, and the box
+       and its text always share the same origin - the text is never shifted
+       or clipped independently of its box;
+     * the plate is confined to the on-screen slice of its OWN room, so it can
+       never wander into a neighbouring room's plate;
+     * if that visible slice is too small to hold the whole plate, or the plate
+       would collide with a UI overlay drawn later this frame, it is skipped
+       entirely rather than rendered as a partial word.
+   PLATE_M is the viewport margin; PLATE_PAD is the inset inside the room. */
+const PLATE_M = 10, PLATE_PAD = 4, PLATE_H = 22, PLATE_TXT = 10;
+const rectsHit = (a, b, pad) =>
+  a.x < b.x + b.w + pad && a.x + a.w + pad > b.x &&
+  a.y < b.y + b.h + pad && a.y + a.h + pad > b.y;
+
+/* Screen-space boxes of everything drawn on top of the world this frame. */
+function stationOverlayRects() {
+  const out = [];
+  if (toast.t > 0) {
+    const w = PX.measure(toast.msg, 2) + 40;
+    out.push({ x: Math.round((W - w) / 2), y: VIEW_Y + 10, w, h: 38 });
+  }
+  const tut = tutStep();
+  if (tut) out.push({ x: 24, y: TUT_Y, w: 464, h: TUT_H });
+  const c = nearConsole();
+  if (c) {
+    const w = PX.measure(promptLabel(c), 2) + 44;
+    out.push({ x: Math.round((W - w) / 2), y: tut ? PROMPT_Y_TUT : PROMPT_Y, w, h: 40 });
+  }
+  return out;
+}
+
+function drawRoomPlates(cx, cy) {
+  const overlays = stationOverlayRects();
+  for (const r of ROOMS) {
+    const roomL = r.x0 * TILE, roomR = (r.x1 + 1) * TILE;
+    const roomT = r.y0 * TILE, roomB = (r.y1 + 1) * TILE;
+    const w = PX.measure(r.n, 2) + PLATE_TXT * 2, h = PLATE_H;
+
+    // Usable band = room interior intersected with the visible viewport.
+    const visL = Math.max(roomL + PLATE_PAD, cx + PLATE_M);
+    const visR = Math.min(roomR - PLATE_PAD, cx + W - PLATE_M);
+    const visT = Math.max(roomT + PLATE_PAD, cy + PLATE_PAD);
+    const visB = Math.min(roomB - PLATE_PAD, cy + VIEW_H - PLATE_PAD);
+    if (visR - visL < w || visB - visT < h) continue;   // cannot fit whole plate
+
+    const px2 = clamp(Math.round((roomL + roomR) / 2 - w / 2), visL, visR - w);
+    const py2 = clamp(roomT + PLATE_PAD, visT, visB - h);
+
+    // Skip if a UI overlay would be painted over this plate.
+    const scr = { x: px2 - cx, y: py2 - cy + VIEW_Y, w, h };
+    let blocked = false;
+    for (const o of overlays) if (rectsHit(scr, o, 4)) { blocked = true; break; }
+    if (blocked) continue;
+
+    PX.px(ctx, px2, py2, w, h, C.ice0);
+    PX.px(ctx, px2, py2, w, 2, C.amb0);
+    PX.text(ctx, r.n, px2 + PLATE_TXT, py2 + 4, 2, AMB);
+  }
+}
+
+function drawStationWorld() {
+  const p = S.player;
+  const [cx, cy] = camFor(p.x + BOX / 2, p.y + BOX / 2, MW, MH);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, VIEW_Y, W, VIEW_H); ctx.clip();
+  ctx.translate(-cx, VIEW_Y - cy);
+
+  const x0 = Math.floor(cx / TILE), x1 = Math.ceil((cx + W) / TILE);
+  const y0 = Math.floor(cy / TILE), y1 = Math.ceil((cy + VIEW_H) / TILE);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    drawStationTile(tileAt(tx, ty), tx * TILE, ty * TILE, tx, ty);
+  }
+  // built modules on their pads
+  for (let i = 0; i < MODULES.length && i < PADS.length; i++) {
+    if (!S.modules[MODULES[i].k]) continue;
+    const p2 = PADS[i];
+    if (p2.x < x0 - 1 || p2.x > x1 + 1 || p2.y < y0 - 1 || p2.y > y1 + 1) continue;
+    drawModuleOnPad(i, p2.x * TILE, p2.y * TILE);
+  }
+  // parked snowcat in the bay
+  drawSnowcat(36 * TILE + 16, 16 * TILE + 32, 0, 0);
+  // radio dish detail
+  PX.px(ctx, 36 * TILE + 4, 4 * TILE + 6, 56, 8, C.metal2);
+  PX.px(ctx, 37 * TILE + 4, 4 * TILE - 4, 8, 20, C.metal2);
+  // generator glow plate
+  PX.px(ctx, 16 * TILE, 4 * TILE + 8, 48, 10, S.sys.gen.c > 40 ? C.amb2 : C.amb0);
+
+  drawRoomPlates(cx, cy);
+
+  // tutorial waypoint marker
+  const step = tutStep();
+  if (step && step.target) {
+    const c = CONSOLES.find(k => k.id === step.target);
+    if (c) {
+      const bob = Math.round(Math.sin(Date.now() / 240) * 3);
+      const mx = c.x * TILE + 8, my = c.y * TILE - 22 + bob;
+      for (let i = 0; i < 5; i++) PX.px(ctx, mx + i * 2, my + i * 3, 16 - i * 4, 3, C.amb2);
+      PX.px(ctx, mx + 5, my - 10, 6, 10, C.amb2);
+    }
+  }
+
+  const frame = wasMoving ? [0, 1, 0, 2][Math.floor(anim) % 4] : 0;
+  drawPerson(p.x, p.y, p.dir, frame);
+  ctx.restore();
+}
+
+function drawExpedWorld() {
+  ensureField();
+  const e = S.exped;
+  const [cx, cy] = camFor(e.x + CBOX / 2, e.y + CBOX / 2, field.w, field.h);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, VIEW_Y, W, VIEW_H); ctx.clip();
+  ctx.translate(-cx, VIEW_Y - cy);
+
+  const x0 = Math.floor(cx / TILE), x1 = Math.ceil((cx + W) / TILE);
+  const y0 = Math.floor(cy / TILE), y1 = Math.ceil((cy + VIEW_H) / TILE);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    const sx = tx * TILE, sy = ty * TILE;
+    const v = (tx < 0 || ty < 0 || tx >= field.w || ty >= field.h) ? 4 : field.t[ty * field.w + tx];
+    const n = (tx * 7 + ty * 13) % 5;
+    if (v === 0) {
+      PX.px(ctx, sx, sy, TILE, TILE, C.snow1);
+      PX.px(ctx, sx + 5 + n * 3, sy + 9, 5, 3, C.snow2);
+    } else if (v === 1) {
+      PX.px(ctx, sx, sy, TILE, TILE, C.snow0);
+      PX.px(ctx, sx + 2, sy + 6 + n * 2, TILE - 8, 3, C.snow1);
+      PX.px(ctx, sx + 8, sy + 20, TILE - 14, 3, C.ice3);
+    } else if (v === 2) {
+      PX.px(ctx, sx, sy, TILE, TILE, C.snow2);
+      PX.px(ctx, sx + 3, sy + 12 + n, 12, 6, C.snow1);
+      PX.px(ctx, sx + 18, sy + 4, 10, 5, C.snow1);
+    } else if (v === 3) {
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice2);
+      PX.px(ctx, sx + 3, sy + 3, TILE - 6, TILE - 6, C.ice0);
+      PX.px(ctx, sx + 7, sy + 7, TILE - 14, TILE - 14, C.black);
+    } else if (v === 4) {
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice2);
+      PX.px(ctx, sx + 4, sy + 5, 12, 10, C.metal);
+      PX.px(ctx, sx + 18, sy + 15, 10, 10, C.metal2);
+    } else {
+      PX.px(ctx, sx, sy, TILE, TILE, C.ice3);
+      PX.px(ctx, sx + 4, sy + 4, TILE - 8, TILE - 8, C.ice1);
+      PX.px(ctx, sx + 4, sy + 4, 8, 3, C.amb2);
+      PX.px(ctx, sx + TILE - 12, sy + TILE - 7, 8, 3, C.amb2);
+      PX.px(ctx, sx + 10, sy + 12, 12, 8, C.amb2);
+    }
+  }
+  // pickups
+  for (let i = 0; i < e.picks.length; i++) {
+    if (e.taken[i]) continue;
+    const p = e.picks[i];
+    if (p.x < x0 - 1 || p.x > x1 + 1 || p.y < y0 - 1 || p.y > y1 + 1) continue;
+    const sx = p.x * TILE, sy = p.y * TILE;
+    if (p.k === "sup") {
+      PX.px(ctx, sx + 6, sy + 8, 20, 18, C.amb1);
+      PX.px(ctx, sx + 6, sy + 8, 20, 4, C.amb2);
+      PX.px(ctx, sx + 14, sy + 8, 4, 18, C.amb0);
+    } else {
+      PX.px(ctx, sx + 10, sy + 5, 12, 22, C.metal2);
+      PX.px(ctx, sx + 12, sy + 8, 8, 16, C.grn2);
+      PX.px(ctx, sx + 10, sy + 5, 12, 3, C.snow2);
+    }
+  }
+  const frame = wasMoving ? Math.floor(anim) % 4 : 0;
+  drawSnowcat(e.x + CBOX / 2, e.y + CBOX / 2, e.dir, frame);
+  ctx.restore();
+}
+
+/* -------------------------------- HUD ----------------------------------
+   Gauge geometry is derived from PX.measure so the label / value / bar of one
+   system can never collide with the next system's label. Two gauges per row,
+   two rows, then a resource row. */
+const HUD_LABEL = { gen: "POWER", heat: "HEAT", rad: "RADIO", grn: "GROW" };
+const HUD_M   = 16;                                          // outer margin
+const HUD_SEP = 24;                                          // gap between slots
+const SLOT_W  = Math.floor((W - HUD_M * 2 - HUD_SEP) / 2);   // 228
+const LBL_W   = Math.max.apply(null, SYSKEYS.map(k => PX.measure(HUD_LABEL[k], 2)));
+const VAL_W   = PX.measure("100", 2);
+const BAR_OFF = LBL_W + 10 + VAL_W + 12;                     // label|gap|value|gap
+const BAR_W   = SLOT_W - BAR_OFF;
+const SLOT_X  = [HUD_M, HUD_M + SLOT_W + HUD_SEP];
+const ROW_Y   = [8, 32];
+
+function drawGauge(gx, gy, key) {
+  const s = S.sys[key], col = condCol(s.c);
+  PX.text(ctx, HUD_LABEL[key], gx, gy + 1, 2, DIM);
+  PX.textRight(ctx, String(Math.round(s.c)), gx + LBL_W + 10 + VAL_W, gy + 1, 2, col);
+  meter(gx + BAR_OFF, gy, BAR_W, 16, s.c / 100, col);
+}
+function drawHUD() {
+  PX.px(ctx, 0, 0, W, HUD_H, C.deep);
+  PX.px(ctx, 0, HUD_H - 2, W, 2, C.ice2);
+  for (let i = 0; i < SYSKEYS.length; i++) {
+    drawGauge(SLOT_X[i % 2], ROW_Y[i >> 1], SYSKEYS[i]);
+  }
+  const mc = moduleCount();
+  const mods = (mc < 10 ? "0" + mc : mc) + "/" + MODULES.length;
+  const hw = PX.measure("[?] HELP", 2) + 16, hh = 22;
+  const hx = W - HUD_M - hw, hy = 52;
+  let line = "SUP " + S.res.sup + "   SAM " + S.res.sam + "   MOD " + mods;
+  if (PX.measure(line, 2) > hx - HUD_M - 16)          // stay clear of the button
+    line = "SUP " + S.res.sup + "  SAM " + S.res.sam + "  MOD " + mods;
+  PX.text(ctx, line, HUD_M, 56, 2, TXT);
+  PX.px(ctx, hx, hy, hw, hh, hoverBtn(hx, hy, hw, hh) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[?] HELP", hx + 8, hy + 4, 2, AMB);
+  addBtn(hx, hy, hw, hh, openHelp);
+}
+function drawExpedHUD() {
+  const e = S.exped;
+  PX.px(ctx, 0, 0, W, HUD_H, C.deep);
+  PX.px(ctx, 0, HUD_H - 2, W, 2, C.ice2);
+  PX.text(ctx, "SUP " + e.sup + "   SAM " + e.sam, HUD_M, 9, 2, TXT);
+  PX.textRight(ctx, SITES[e.si].n, W - HUD_M, 9, 2, AMB);
+  let got = 0; for (let i = 0; i < e.picks.length; i++) if (e.taken[i]) got++;
+  PX.text(ctx, "FOUND " + got + "/" + e.picks.length, HUD_M, 33, 2, DIM);
+  PX.textRight(ctx, "[E] AT PAD = RETURN", W - HUD_M, 33, 2, DIM);
+  PX.text(ctx, "ICE = FAST   DEEP SNOW = SLOW", HUD_M, 56, 2, C.snow0);
+  const hw = PX.measure("[?] HELP", 2) + 16, hh = 22;
+  const hx = W - HUD_M - hw, hy = 52;
+  PX.px(ctx, hx, hy, hw, hh, hoverBtn(hx, hy, hw, hh) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[?] HELP", hx + 8, hy + 4, 2, AMB);
+  addBtn(hx, hy, hw, hh, openHelp);
+}
+function drawToast() {
+  if (toast.t <= 0) return;
+  const w = PX.measure(toast.msg, 2) + 40, h = 38;
+  const x = Math.round((W - w) / 2), y = VIEW_Y + 10;
+  panel(x, y, w, h, C.ice0, C.amb0);
+  PX.textCentered(ctx, toast.msg, W / 2, y + 12, 2, AMB);
+}
+function drawPrompt(text, y) {
+  const w = PX.measure(text, 2) + 44, h = 40;
+  const x = Math.round((W - w) / 2);
+  panel(x, y, w, h, C.ice0, C.ice3);
+  PX.textCentered(ctx, text, W / 2, y + 13, 2, TXT);
+}
+const TUT_Y = 290, TUT_H = 82;            // 290..372, 12px clear of the bottom
+const PROMPT_Y_TUT = 238, PROMPT_Y = 312; // prompt sits above the tutorial box
+function drawTutorialPanel() {
+  const step = tutStep(); if (!step) return;
+  const x = 24, y = TUT_Y, w = 464, h = TUT_H;
+  panel(x, y, w, h, C.ice0, C.amb0);
+  PX.text(ctx, step.title, x + 16, y + 12, 2, AMB);
+  const sk = "TAB SKIP", skw = PX.measure(sk, 2);
+  PX.textRight(ctx, sk, x + w - 16, y + 12, 2, DIM);
+  addBtn(x + w - 22 - skw, y + 8, skw + 12, 22, tutSkip);
+  PX.text(ctx, step.lines[0], x + 16, y + 36, 2, TXT);
+  if (step.lines[1]) PX.text(ctx, step.lines[1], x + 16, y + 58, 2, TXT);
+}
+
+/* --------------------------- station screen ---------------------------- */
+function drawStationScreen() {
+  drawStationWorld();
+  drawHUD();
+  const tut = tutStep();
+  if (tut) drawTutorialPanel();
+  const c = nearConsole();
+  if (c) {
+    const label = promptLabel(c);
+    const py = tut ? PROMPT_Y_TUT : PROMPT_Y;
+    drawPrompt(label, py);
+    addBtn(Math.round((W - PX.measure(label, 2) - 44) / 2), py, PX.measure(label, 2) + 44, 40, interact);
+  }
+  drawToast();
+}
+
+/* ---------------------------- system screen ---------------------------- */
+function drawSysScreen() {
+  PX.px(ctx, 0, 0, W, H, C.deep);
+  const key = S.ui.sys, s = S.sys[key], def = SYSDEF[key];
+  PX.textCentered(ctx, def.n, W / 2, 14, 3, AMB);
+
+  /* card 1 - condition & repair */
+  const cx = 24, cw = 464;
+  card(cx, 46, cw, 88, "CONDITION", "LEVEL " + s.lvl + " / 5");
+  meter(cx + 14, 80, cw - 28 - 70, 24, s.c / 100, condCol(s.c));
+  PX.textRight(ctx, Math.round(s.c) + "%", cx + cw - 14, 84, 2, condCol(s.c));
+  const repairing = holding("repair", ["e"]) && s.c < 100;
+  const hint = s.c >= 100 ? "CONDITION NOMINAL" : repairing ? "REPAIRING..." : "HOLD  E  TO REPAIR";
+  PX.text(ctx, hint, cx + 14, 112, 2, repairing ? C.grn2 : TXT);
+  addBtn(cx, 46, cw, 88, null, "repair");
+
+  /* card 2 - upgrade */
+  const uc = upgradeCost(key);
+  card(cx, 142, cw, 66, "UPGRADE");
+  if (s.lvl >= 5) {
+    PX.text(ctx, "MAXIMUM LEVEL REACHED", cx + 14, 176, 2, C.grn2);
+  } else {
+    const afford = S.res.sup >= uc.sup && S.res.sam >= uc.sam;
+    PX.text(ctx, "COST " + uc.sup + " SUP  " + uc.sam + " SAM", cx + 14, 176, 2, afford ? TXT : C.warn);
+    const bw = 120, bx = cx + cw - 14 - bw;
+    PX.px(ctx, bx, 170, bw, 26, hoverBtn(bx, 170, bw, 26) ? C.ice2 : C.ice1);
+    PX.textCentered(ctx, "[U] BUILD", bx + bw / 2, 176, 2, AMB);
+    addBtn(bx, 170, bw, 26, () => tryUpgrade(key));
+  }
+
+  /* card 3 - system specific */
+  card(cx, 216, cw, 112, def.c3);
+  const l1y = 252, l2y = 274, by = 296;
+  if (key === "gen") {
+    const kw = Math.round((30 + s.lvl * 22) * (0.3 + 0.7 * s.c / 100));
+    PX.text(ctx, "OUTPUT " + kw + " KW", cx + 14, l1y, 2, TXT);
+    PX.text(ctx, "MODULE DRAW " + moduleCount() * 3 + " KW", cx + 14, l2y, 2, DIM);
+    meter(cx + 14, by, cw - 28, 20, s.c / 100, C.amb2);
+  } else if (key === "heat") {
+    const t = Math.round(-8 + (s.c / 100) * 22 + s.lvl * 3);
+    PX.text(ctx, "INSIDE TEMP " + t + "C", cx + 14, l1y, 2, TXT);
+    PX.text(ctx, "OUTSIDE TEMP -41C", cx + 14, l2y, 2, DIM);
+    meter(cx + 14, by, cw - 28, 20, clamp((t + 10) / 40, 0, 1), C.amb2);
+  } else if (key === "rad") {
+    if (S.signal) {
+      PX.text(ctx, "SIGNAL HELD: " + S.signal.name, cx + 14, l1y, 2, C.grn2);
+      PX.text(ctx, "PRESS  D  TO DECODE IT", cx + 14, l2y, 2, TXT);
+      const bw = 130, bx = cx + cw - 14 - bw;
+      PX.px(ctx, bx, by - 4, bw, 26, hoverBtn(bx, by - 4, bw, 26) ? C.ice2 : C.ice1);
+      PX.textCentered(ctx, "[D] DECODE", bx + bw / 2, by + 2, 2, AMB);
+      addBtn(bx, by - 4, bw, 26, startDecode);
+      meter(cx + 14, by, cw - 28 - bw - 14, 20, 1, C.grn2);
+    } else {
+      const scanning = holding("scan", ["s"]);
+      PX.text(ctx, "SWEEPING THE ICE FOR CARRIERS", cx + 14, l1y, 2, DIM);
+      PX.text(ctx, scanning ? "SCANNING..." : "HOLD  S  TO SCAN", cx + 14, l2y, 2, scanning ? C.grn2 : TXT);
+      meter(cx + 14, by, cw - 28, 20, S.scanP, C.amb2);
+      addBtn(cx, 216, cw, 112, null, "scan");
+    }
+  } else {
+    const y = harvestYield();
+    PX.text(ctx, "READY YIELD " + y + " SUPPLIES", cx + 14, l1y, 2, TXT);
+    if (S.harvCd > 0) {
+      PX.text(ctx, "BEDS REGROWING", cx + 14, l2y, 2, DIM);
+      meter(cx + 14, by, cw - 28, 20, 1 - S.harvCd / harvestCool(), C.grn1);
+    } else {
+      const hv = holding("harvest", [" "]);
+      PX.text(ctx, hv ? "HARVESTING..." : "HOLD  SPACE  TO HARVEST", cx + 14, l2y, 2, hv ? C.grn2 : TXT);
+      meter(cx + 14, by, cw - 28, 20, S.harvP, C.grn2);
+      addBtn(cx + 14, by - 6, cw - 28, 32, null, "harvest");
+    }
+  }
+
+  drawFooter("ESC  BACK TO STATION      H  HELP");
+  drawToast();
+}
+function drawFooter(txt) {
+  PX.textCentered(ctx, txt, W / 2, 352, 2, DIM);
+  const w = PX.measure(txt, 2);
+  addBtn(Math.round((W - w) / 2), 348, w, 22, closeScreen);
+}
+
+/* ---------------------------- decode screen ---------------------------- */
+function drawSymbol(seq, cx, y) {
+  const bw = 5, gap = 1, sw = bw * 5 + gap * 4, pitch = sw + 9;
+  const total = seq.length * pitch - 9;
+  let x = Math.round(cx - total / 2);
+  for (const s of seq) {
+    const bars = SYMS[s % SYMS.length];
+    for (let i = 0; i < 5; i++) {
+      const hgt = bars[i] * 8;
+      PX.px(ctx, x + i * (bw + gap), y + 28 - hgt, bw, hgt, C.amb2);
+    }
+    PX.px(ctx, x, y + 29, sw, 2, C.amb0);
+    x += pitch;
+  }
+}
+function drawDecodeScreen() {
+  PX.px(ctx, 0, 0, W, H, C.deep);
+  const d = S.decode;
+  if (!d) { S.ui.screen = "station"; return; }
+  PX.textCentered(ctx, "DECODE SIGNAL", W / 2, 14, 3, AMB);
+  PX.textCentered(ctx, d.name + "   BAND " + (d.round + 1) + " / " + d.rounds, W / 2, 44, 2, TXT);
+
+  panel(40, 68, 432, 76, C.ice0, C.amb0);
+  PX.text(ctx, "TARGET", 54, 80, 2, AMB);
+  drawSymbol(d.target, 296, 100);
+
+  for (let i = 0; i < 3; i++) {
+    const y = 154 + i * 66;
+    const hov = hoverBtn(40, y, 432, 58);
+    panel(40, y, 432, 58, hov ? C.ice1 : C.ice0, hov ? C.ice3 : C.ice2);
+    PX.text(ctx, "[" + (i + 1) + "]", 56, y + 22, 2, AMB);
+    drawSymbol(d.opts[i] || [], 296, y + 14);
+    addBtn(40, y, 432, 58, () => decodePick(i));
+  }
+  const msg = d.msg || "PICK THE ROW THAT MATCHES THE TARGET";
+  PX.textCentered(ctx, msg, W / 2, 354, 2, d.msg ? AMB : DIM);
+  // back button, tucked left of the centred title
+  const bw = PX.measure("[ESC]", 2) + 20;
+  PX.px(ctx, 16, 10, bw, 26, hoverBtn(16, 10, bw, 26) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[ESC]", 26, 16, 2, AMB);
+  addBtn(16, 10, bw, 26, closeScreen);
+}
+
+/* ----------------------------- list screens ---------------------------- */
+function drawList(title, subtitle, count, rowFn, footer) {
+  PX.px(ctx, 0, 0, W, H, C.deep);
+  PX.textCentered(ctx, title, W / 2, 12, 3, AMB);
+  PX.textCentered(ctx, subtitle, W / 2, 42, 2, TXT);
+  const pages = Math.max(1, Math.ceil(count / 3));
+  S.ui.page = clamp(S.ui.page, 0, pages - 1);
+  for (let r = 0; r < 3; r++) {
+    const i = S.ui.page * 3 + r;
+    if (i >= count) break;
+    const y = 68 + r * 80, x = 24, w = 464, h = 76;
+    const sel = S.ui.sel === i, hov = hoverBtn(x, y, w, h);
+    panel(x, y, w, h, (sel || hov) ? C.ice1 : C.ice0, sel ? C.amb1 : C.ice2);
+    // Row-select is registered FIRST so inner action buttons win hit-testing.
+    addBtn(x, y, w, h, () => { S.ui.sel = i; persist(); });
+    rowFn(i, x, y, w, h);
+  }
+  // paging row
+  const pw = 44;
+  PX.px(ctx, 24, 316, pw, 26, hoverBtn(24, 316, pw, 26) ? C.ice2 : C.ice1);
+  PX.textCentered(ctx, "<", 24 + pw / 2, 322, 2, AMB);
+  addBtn(24, 316, pw, 26, () => { S.ui.page = (S.ui.page + pages - 1) % pages; S.ui.sel = S.ui.page * 3; persist(); });
+  PX.textCentered(ctx, "PAGE " + (S.ui.page + 1) + " / " + pages, W / 2, 322, 2, DIM);
+  PX.px(ctx, 488 - pw, 316, pw, 26, hoverBtn(488 - pw, 316, pw, 26) ? C.ice2 : C.ice1);
+  PX.textCentered(ctx, ">", 488 - pw / 2, 322, 2, AMB);
+  addBtn(488 - pw, 316, pw, 26, () => { S.ui.page = (S.ui.page + 1) % pages; S.ui.sel = S.ui.page * 3; persist(); });
+  // back button (left) + key hint (right)
+  const bw = PX.measure("[ESC] BACK", 2) + 24;
+  PX.px(ctx, 24, 346, bw, 26, hoverBtn(24, 346, bw, 26) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[ESC] BACK", 36, 352, 2, AMB);
+  addBtn(24, 346, bw, 26, closeScreen);
+  PX.textRight(ctx, footer, 488, 352, 2, DIM);
+  drawToast();
+}
+function drawBuildScreen() {
+  drawList("FABRICATION",
+    "SUPPLIES " + S.res.sup + "     SAMPLES " + S.res.sam,
+    MODULES.length,
+    (i, x, y, w) => {
+      const m = MODULES[i], c = moduleCost(m), built = !!S.modules[m.k];
+      const afford = S.res.sup >= c.sup && S.res.sam >= c.sam;
+      PX.text(ctx, m.n, x + 16, y + 10, 2, built ? C.grn2 : TXT);
+      PX.text(ctx, m.d, x + 16, y + 32, 2, DIM);
+      PX.text(ctx, "COST " + c.sup + " SUP  " + c.sam + " SAM", x + 16, y + 54, 2, built ? DIM : afford ? AMB : C.warn);
+      PX.textRight(ctx, built ? "BUILT" : afford ? "READY" : "LOCKED", x + w - 16, y + 10, 2,
+        built ? C.grn2 : afford ? AMB : C.warn);
+      if (!built && S.ui.sel === i) {
+        const bw = 130, bx = x + w - 16 - bw;
+        PX.px(ctx, bx, y + 46, bw, 26, hoverBtn(bx, y + 46, bw, 26) ? C.ice2 : C.ice1);
+        PX.textCentered(ctx, "BUILD", bx + bw / 2, y + 52, 2, AMB);
+        addBtn(bx, y + 46, bw, 26, () => tryBuild(i));
+      }
+    },
+    "W S SELECT   ENTER BUILD");
+}
+function drawSitesScreen() {
+  const sub = S.sitesFound === 0
+    ? "NO SITES YET - DECODE A RADIO SIGNAL"
+    : "DISCOVERED " + S.sitesFound + " / " + SITES.length + " SITES";
+  drawList("EXPEDITION SITES", sub, SITES.length,
+    (i, x, y, w) => {
+      const s = SITES[i], known = i < S.sitesFound;
+      const runs = S.visits[i] || 0;
+      PX.text(ctx, known ? s.n : "UNKNOWN SITE", x + 16, y + 10, 2, known ? TXT : DIM);
+      PX.text(ctx, known ? ("TIER " + s.t + "    RUNS " + runs) : "DECODE MORE SIGNALS", x + 16, y + 32, 2, DIM);
+      if (known) PX.text(ctx, "EXPECT " + (5 + s.t + (has("sled") ? 2 : 0)) + " FINDS", x + 16, y + 54, 2, AMB);
+      PX.textRight(ctx, known ? "OPEN" : "LOCKED", x + w - 16, y + 10, 2, known ? C.grn2 : C.warn);
+      if (known && S.ui.sel === i) {
+        const bw = 130, bx = x + w - 16 - bw;
+        PX.px(ctx, bx, y + 46, bw, 26, hoverBtn(bx, y + 46, bw, 26) ? C.ice2 : C.ice1);
+        PX.textCentered(ctx, "DRIVE", bx + bw / 2, y + 52, 2, AMB);
+        addBtn(bx, y + 46, bw, 26, () => startExpedition(i));
+      }
+    },
+    "W S SELECT   ENTER DRIVE");
+}
+
+/* ------------------------------ help screen ----------------------------
+   Every line is authored at 34 characters or fewer (408px at scale 2) so it
+   fits the 436px text column without wrapping; wrap() is still applied as a
+   safety net. Pages are capped at 11 lines to fit the panel. */
+const HELP = [
+  { t: "SIGNAL STATION", b: [
+      "YOU KEEP A REMOTE ARCTIC RESEARCH",
+      "STATION ALIVE. WALK THE ROOMS,",
+      "REPAIR SYSTEMS, DECODE SIGNALS,",
+      "AND DRIVE OUT FOR SAMPLES.",
+      "",
+      "THERE IS NO GAME OVER. SYSTEMS",
+      "ONLY WEAR WHILE YOU PLAY, VERY",
+      "SLOWLY, AND NEVER BELOW 15%.",
+      "NOTHING HAPPENS WHILE THE TAB IS",
+      "CLOSED. QUITTING IS ALWAYS SAFE.",
+    ] },
+  { t: "CONTROLS", b: [
+      "W A S D / ARROWS - WALK AND DRIVE",
+      "E - USE THE NEAREST CONSOLE",
+      "HOLD E - REPAIR THE OPEN SYSTEM",
+      "HOLD S - SCAN AT THE RADIO ARRAY",
+      "HOLD SPACE - HARVEST GREENHOUSE",
+      "U - UPGRADE THE OPEN SYSTEM",
+      "D - DECODE A HELD SIGNAL",
+      "1 2 3 - PICK A DECODE PATTERN",
+      "ESC - CLOSE SCREEN   H - HELP",
+      "TAB - SKIP THE TUTORIAL",
+    ] },
+  { t: "SYSTEMS", b: [
+      "POWER GENERATOR    HEAT HEATERS",
+      "RADIO ARRAY        GROW GREENHOUSE",
+      "EACH HAS A BAR IN THE TOP HUD.",
+      "",
+      "STAND AT A CONSOLE, PRESS E, THEN",
+      "HOLD E TO REPAIR IT TO 100%.",
+      "SPEND SUPPLIES AND SAMPLES ON",
+      "UPGRADES: HIGHER LEVELS WEAR",
+      "SLOWER AND PRODUCE MORE.",
+      "",
+      "THE GREENHOUSE HARVESTS ON DEMAND.",
+    ] },
+  { t: "SIGNALS", b: [
+      "AT THE RADIO ARRAY, HOLD S UNTIL",
+      "A CARRIER IS ACQUIRED, THEN PRESS",
+      "D TO DECODE IT.",
+      "",
+      "DECODING SHOWS A TARGET WAVEFORM",
+      "AND THREE ROWS. PICK THE ROW THAT",
+      "MATCHES. A WRONG PICK COSTS",
+      "NOTHING - RETRY AS OFTEN AS YOU",
+      "LIKE.",
+      "",
+      "EACH DECODE REVEALS A NEW SITE.",
+    ] },
+  { t: "EXPEDITIONS", b: [
+      "AT THE SNOWCAT BAY, PICK A KNOWN",
+      "SITE AND DRIVE. PACKED ICE IS",
+      "FAST, DEEP SNOW IS SLOW, AND",
+      "CREVASSES SIMPLY BLOCK YOU.",
+      "",
+      "AMBER CRATES GIVE SUPPLIES AND",
+      "GREEN CORES GIVE SAMPLES. DRIVE",
+      "OVER THEM TO COLLECT.",
+      "",
+      "RETURN TO THE BLUE PAD AND PRESS",
+      "E TO BANK IT ALL.",
+    ] },
+  { t: "MODULES", b: [
+      "SAMPLES UNLOCK STATION MODULES.",
+      "BUILD THEM AT THE WORKSHOP",
+      "FABRICATION CONSOLE. THERE ARE 20.",
+      "",
+      "EACH BUILT MODULE APPEARS ON AN",
+      "EMPTY PAD IN THE HABITAT OR THE",
+      "CORRIDOR AND PERMANENTLY IMPROVES",
+      "THE STATION - SLOWER WEAR, RICHER",
+      "HARVESTS, FASTER SCANS AND",
+      "BIGGER EXPEDITIONS.",
+      "PRESS T TO REPLAY THE TUTORIAL.",
+    ] },
+];
+function drawHelpScreen() {
+  PX.px(ctx, 0, 0, W, H, C.deep);
+  const p = HELP[clamp(S.ui.help, 0, HELP.length - 1)];
+  PX.textCentered(ctx, p.t, W / 2, 12, 3, AMB);
+  panel(24, 46, 464, 262, C.ice0, C.ice2);
+  let y = 60;
+  for (const raw of p.b) {
+    const lines = raw === "" ? [""] : wrap(raw, 436, 2);
+    for (const ln of lines) {
+      if (y > 292) break;
+      PX.text(ctx, ln, 38, y, 2, TXT);
+      y += 22;
+    }
+  }
+  // nav
+  const pw = 44;
+  PX.px(ctx, 24, 316, pw, 26, hoverBtn(24, 316, pw, 26) ? C.ice2 : C.ice1);
+  PX.textCentered(ctx, "<", 24 + pw / 2, 322, 2, AMB);
+  addBtn(24, 316, pw, 26, () => { S.ui.help = (S.ui.help + HELP.length - 1) % HELP.length; persist(); });
+  PX.px(ctx, 488 - pw, 316, pw, 26, hoverBtn(488 - pw, 316, pw, 26) ? C.ice2 : C.ice1);
+  PX.textCentered(ctx, ">", 488 - pw / 2, 322, 2, AMB);
+  addBtn(488 - pw, 316, pw, 26, () => { S.ui.help = (S.ui.help + 1) % HELP.length; persist(); });
+  PX.textCentered(ctx, (S.ui.help + 1) + " / " + HELP.length, W / 2, 322, 2, DIM);
+
+  const tw = PX.measure("[T] REPLAY TUTORIAL", 2) + 24;
+  const tx = 24;
+  PX.px(ctx, tx, 346, tw, 26, hoverBtn(tx, 346, tw, 26) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[T] REPLAY TUTORIAL", tx + 12, 352, 2, AMB);
+  addBtn(tx, 346, tw, 26, tutReplay);
+
+  const bw = PX.measure("[ESC] BACK", 2) + 24;
+  PX.px(ctx, 488 - bw, 346, bw, 26, hoverBtn(488 - bw, 346, bw, 26) ? C.ice2 : C.ice1);
+  PX.text(ctx, "[ESC] BACK", 488 - bw + 12, 352, 2, AMB);
+  addBtn(488 - bw, 346, bw, 26, closeScreen);
+  drawToast();
+}
+
+/* ------------------------- expedition screen --------------------------- */
+function drawExpedScreen() {
+  if (!S.exped) { S.ui.screen = "station"; drawStationScreen(); return; }
+  drawExpedWorld();
+  drawExpedHUD();
+  const e = S.exped;
+  ensureField();
+  const tx = Math.floor((e.x + CBOX / 2) / TILE), ty = Math.floor((e.y + CBOX / 2) / TILE);
+  const onPad = field && tx >= 0 && ty >= 0 && tx < field.w && ty < field.h && field.t[ty * field.w + tx] === 5;
+  const tut = tutStep();
+  if (tut) drawTutorialPanel();
+  if (onPad) {
+    const msg = "[E]  RETURN TO THE STATION", py = tut ? PROMPT_Y_TUT : PROMPT_Y;
+    drawPrompt(msg, py);
+    addBtn(Math.round((W - PX.measure(msg, 2) - 44) / 2), py, PX.measure(msg, 2) + 44, 40, finishExpedition);
+  }
+  drawToast();
+}
+
+/* ================================ loop ================================== */
+function draw() {
+  btns = [];
+  PX.setup(ctx);
+  switch (S.ui.screen) {
+    case "station": drawStationScreen(); break;
+    case "sys":     drawSysScreen();     break;
+    case "decode":  drawDecodeScreen();  break;
+    case "build":   drawBuildScreen();   break;
+    case "sites":   drawSitesScreen();   break;
+    case "help":    drawHelpScreen();    break;
+    case "exped":   drawExpedScreen();   break;
+    default:        S.ui.screen = "station"; drawStationScreen(); break;
+  }
+}
+
+let last = 0;
+function frame(ts) {
+  if (!last) last = ts;
+  let dt = (ts - last) / 1000;
+  last = ts;
+  if (!(dt > 0)) dt = 0;
+  if (dt > 0.1) dt = 0.1;           // ignore long gaps: nothing advances offline
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+ensureField();
+/* No boot toast: the tutorial panel and the [?] HELP button in the HUD already
+   say everything, and a banner here would sit on top of a room name plate. */
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

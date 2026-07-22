@@ -895,6 +895,44 @@ async def play_deep_harbor(page):
     await asyncio.sleep(0.2)
 
 
+async def _walk(page, keys, hold=0.2):
+    for key in keys:
+        await page.keyboard.down(key)
+        await asyncio.sleep(hold)
+        await page.keyboard.up(key)
+    await asyncio.sleep(0.2)
+
+
+async def play_dig_site(page):
+    await _skip_tutorial(page, "dig-site")
+    await page.click("#cv")
+    await _walk(page, ["KeyD", "KeyS"])
+
+
+async def play_conveyor(page):
+    await _skip_tutorial(page, "conveyor")
+    await page.click("#cv")
+    await _walk(page, ["KeyD", "KeyD"])
+
+
+async def play_bramble_co(page):
+    await _skip_tutorial(page, "bramble-co")
+    await page.click("#cv")
+    await _walk(page, ["KeyD", "KeyS"])
+
+
+async def play_terrarium(page):
+    await _skip_tutorial(page, "terrarium")
+    await page.click("#cv")
+    await _walk(page, ["KeyD", "KeyW"])
+
+
+async def play_signal_station(page):
+    await _skip_tutorial(page, "signal-station")
+    await page.click("#cv")
+    await _walk(page, ["KeyD", "KeyD"])
+
+
 # Map slug -> (selector_to_screenshot, action_fn)
 PLAYBOOKS = {
     "snake":               { "selector": "#cv",            "action": play_snake },
@@ -945,6 +983,11 @@ PLAYBOOKS = {
     "repair-shop":         { "selector": "#cv",            "action": play_repair_shop },
     "greenhaven":          { "selector": "#cv",            "action": play_greenhaven },
     "deep-harbor":         { "selector": "#cv",            "action": play_deep_harbor },
+    "dig-site":            { "selector": "#cv",            "action": play_dig_site },
+    "conveyor":            { "selector": "#cv",            "action": play_conveyor },
+    "bramble-co":          { "selector": "#cv",            "action": play_bramble_co },
+    "terrarium":           { "selector": "#cv",            "action": play_terrarium },
+    "signal-station":      { "selector": "#cv",            "action": play_signal_station },
     # chrome-dino is an external embed, no playbook
 }
 

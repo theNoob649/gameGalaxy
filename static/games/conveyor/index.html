@@ -1,0 +1,1392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Conveyor</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Fixed internal resolution 512x384, scaled 2x nearest-neighbour to 1024x768. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 1024px;
+    max-width: 100%;   /* responsive: shrinks with the iframe */
+    height: auto;      /* preserve the 4:3 intrinsic ratio */
+    background: #14161a;
+  }
+  .game-shell { padding: 8px; }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="512" height="384"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* =========================================================================
+   CONVEYOR — a small-scale, strictly top-down factory automation puzzle.
+
+   * One self-contained file, no external assets, no network.
+   * Persistent through GG.save / GG.load; every structural change saves.
+   * NOTHING simulates while the tab is closed — all progress is driven by
+     requestAnimationFrame deltas only. No wall-clock time is ever read.
+   * No enemies, no pollution, no failure state, no timers. A bad factory
+     is merely slow.
+   ========================================================================= */
+
+const SLUG = "conveyor";
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;          // 512 x 384 internal resolution
+ctx.imageSmoothingEnabled = false;
+PX.setup(ctx);
+
+/* ============================ PALETTE ==================================
+   Limited industrial palette: grays with orange accents (16 core colours).
+   Item chips use a small accent sub-palette so 41 items stay readable.  */
+const C_INK    = "#0e1013";   // panel fill / deepest shadow-free black
+const C_BG     = "#14161a";   // out-of-world background
+const C_FLOOR1 = "#2a2e35";   // checker floor A
+const C_FLOOR2 = "#24282e";   // checker floor B
+const C_GRID   = "#1d2126";   // tile seam
+const C_ROCK   = "#3a3f47";   // impassable rock
+const C_ROCKL  = "#4d535c";   // rock highlight chunk
+const C_MET_D  = "#4b5158";   // machine body dark
+const C_MET    = "#6b7280";   // machine body mid
+const C_MET_L  = "#9aa1ab";   // machine body light / bolts
+const C_ORG    = "#f08a24";   // primary accent
+const C_ORG_L  = "#ffc061";   // accent highlight
+const C_ORG_D  = "#a85a12";   // accent shade / borders
+const C_TEXT   = "#e8eaee";   // body text
+const C_DIM    = "#8b929c";   // secondary text
+const C_GOOD   = "#4caf6a";   // running / ok
+const C_BAD    = "#d4503c";   // backed up
+
+/* Character sub-palette (part of the same flat industrial look) */
+const C_SKIN="#e0a878", C_HAIR="#3a2f26", C_PANTS="#4b5158", C_BOOT="#23262b";
+
+/* ============================ ITEM / TECH TREE =========================
+   41 items. m = producing machine ("raw" | "furnace" | "assembler").
+   A recipe is UNLOCKED once every one of its ingredients has been made or
+   obtained at least once, which is what forms the tech tree.            */
+const ITEM_DEFS = [
+  /* --- raw ores (mined by drills or by hand) --- */
+  { k:"iron_ore",     n:"IRON ORE",     c:"#8a8f99", m:"raw" },
+  { k:"copper_ore",   n:"COPPER ORE",   c:"#b5714a", m:"raw" },
+  { k:"coal",         n:"COAL",         c:"#33373d", m:"raw" },
+  { k:"stone",        n:"STONE",        c:"#6e6a63", m:"raw" },
+  { k:"sand",         n:"SAND",         c:"#cbb480", m:"raw" },
+  /* --- furnace --- */
+  { k:"iron_plate",   n:"IRON PLATE",   c:"#b9bfc9", m:"furnace",   t:1.6, in:{iron_ore:1} },
+  { k:"copper_plate", n:"COPPER PLATE", c:"#d18a55", m:"furnace",   t:1.6, in:{copper_ore:1} },
+  { k:"brick",        n:"BRICK",        c:"#a8553a", m:"furnace",   t:1.6, in:{stone:1} },
+  { k:"glass",        n:"GLASS",        c:"#9fd0d8", m:"furnace",   t:1.6, in:{sand:1} },
+  { k:"steel",        n:"STEEL",        c:"#dce2ea", m:"furnace",   t:4.0, in:{iron_plate:2, coal:1} },
+  { k:"silicon",      n:"SILICON",      c:"#6a6fa0", m:"furnace",   t:4.0, in:{sand:2, coal:1} },
+  /* --- assembler tier 1 --- */
+  { k:"gear",         n:"GEAR",         c:"#7f8792", m:"assembler", t:1.2, in:{iron_plate:2} },
+  { k:"wire",         n:"WIRE",         c:"#e0a060", m:"assembler", t:1.0, in:{copper_plate:1}, out:2 },
+  { k:"iron_stick",   n:"IRON STICK",   c:"#a0a6b0", m:"assembler", t:1.0, in:{iron_plate:1}, out:2 },
+  { k:"pipe",         n:"PIPE",         c:"#8f9aa8", m:"assembler", t:1.4, in:{iron_plate:2} },
+  { k:"concrete",     n:"CONCRETE",     c:"#7a7d80", m:"assembler", t:2.0, in:{brick:2, sand:1} },
+  { k:"lens",         n:"LENS",         c:"#c8ecf2", m:"assembler", t:2.0, in:{glass:2} },
+  /* --- assembler tier 2 --- */
+  { k:"circuit",      n:"CIRCUIT",      c:"#4caf6a", m:"assembler", t:2.0, in:{iron_plate:1, wire:3} },
+  { k:"bolt",         n:"BOLT",         c:"#9099a4", m:"assembler", t:1.5, in:{iron_stick:1, gear:1} },
+  { k:"coil",         n:"COIL",         c:"#c98a4a", m:"assembler", t:2.0, in:{wire:3, iron_stick:1} },
+  { k:"spring",       n:"SPRING",       c:"#cfd6df", m:"assembler", t:2.0, in:{steel:2} },
+  { k:"plating",      n:"PLATING",      c:"#aeb6c2", m:"assembler", t:3.0, in:{steel:2, concrete:1} },
+  { k:"bearing",      n:"BEARING",      c:"#99a2ae", m:"assembler", t:2.5, in:{gear:2, steel:1} },
+  { k:"cable",        n:"CABLE",        c:"#b98a5a", m:"assembler", t:2.0, in:{wire:2, pipe:1} },
+  /* --- assembler tier 3 --- */
+  { k:"motor",        n:"MOTOR",        c:"#6f7a88", m:"assembler", t:4.0, in:{gear:2, coil:1, steel:1} },
+  { k:"battery",      n:"BATTERY",      c:"#d4c24a", m:"assembler", t:3.0, in:{copper_plate:1, silicon:1} },
+  { k:"chip",         n:"CHIP",         c:"#6bd08a", m:"assembler", t:4.0, in:{circuit:2, silicon:1} },
+  { k:"frame",        n:"FRAME",        c:"#c2c9d4", m:"assembler", t:5.0, in:{steel:4, bolt:2} },
+  { k:"gearbox",      n:"GEARBOX",      c:"#5f6874", m:"assembler", t:5.0, in:{bearing:3, spring:1} },
+  { k:"sensor",       n:"SENSOR",       c:"#7fd0e0", m:"assembler", t:4.0, in:{lens:1, circuit:1, wire:1} },
+  { k:"panel",        n:"PANEL",        c:"#4a6fa5", m:"assembler", t:5.0, in:{silicon:2, glass:1, cable:1} },
+  /* --- assembler tier 4 --- */
+  { k:"pump",         n:"PUMP",         c:"#86909c", m:"assembler", t:6.0, in:{motor:1, pipe:2, spring:1} },
+  { k:"engine",       n:"ENGINE",       c:"#55606d", m:"assembler", t:8.0, in:{motor:2, gearbox:1, plating:1} },
+  { k:"controller",   n:"CONTROLLER",   c:"#8fe0b0", m:"assembler", t:7.0, in:{chip:2, battery:1, cable:1} },
+  { k:"robot_arm",    n:"ROBOT ARM",    c:"#e08a3a", m:"assembler", t:8.0, in:{motor:1, frame:1, sensor:1} },
+  { k:"radar",        n:"RADAR",        c:"#a0d8e8", m:"assembler", t:8.0, in:{sensor:1, panel:1, chip:1} },
+  /* --- assembler tier 5 --- */
+  { k:"drone",        n:"DRONE",        c:"#f0a848", m:"assembler", t:10,  in:{robot_arm:1, battery:1, chip:1} },
+  { k:"turbine",      n:"TURBINE",      c:"#d0d8e2", m:"assembler", t:12,  in:{engine:1, frame:2, pump:1} },
+  { k:"dynamo",       n:"DYNAMO",       c:"#f0c860", m:"assembler", t:12,  in:{turbine:1, coil:1, plating:1} },
+  { k:"satellite",    n:"SATELLITE",    c:"#ffd27a", m:"assembler", t:16,  in:{controller:1, radar:1, drone:1} },
+  { k:"rocket",       n:"ROCKET",       c:"#ff7a3a", m:"assembler", t:20,  in:{satellite:1, dynamo:1, frame:2} },
+];
+const ITEM = {};
+for (const d of ITEM_DEFS) { d.out = d.out || 1; ITEM[d.k] = d; }
+const FURNACE_RECIPES   = ITEM_DEFS.filter(d => d.m === "furnace").map(d => d.k);
+const ASSEMBLER_RECIPES = ITEM_DEFS.filter(d => d.m === "assembler").map(d => d.k);
+
+// "2 IRON PLATE + 1 COAL"  (every string here is authored to fit one line)
+function recipeStr(k) {
+  const d = ITEM[k];
+  if (!d || !d.in) return "MINED FROM THE GROUND";
+  const parts = [];
+  for (const ing in d.in) parts.push(d.in[ing] + " " + ITEM[ing].n);
+  return parts.join(" + ");
+}
+
+/* ============================ BUILDINGS ================================ */
+const BUILDINGS = [
+  { k:"belt",      n:"CONVEYOR BELT", cost:{ iron_plate:1 },            hint:"MOVES ITEMS ONE TILE AT A TIME" },
+  { k:"drill",     n:"MINING DRILL",  cost:{ iron_plate:5, gear:3 },    hint:"PLACE ON ORE. PUSHES ORE OUT FRONT" },
+  { k:"furnace",   n:"FURNACE",       cost:{ stone:5 },                 hint:"SMELTS ORE INTO PLATES" },
+  { k:"assembler", n:"ASSEMBLER",     cost:{ iron_plate:8, gear:5 },    hint:"COMBINES ITEMS INTO NEW ITEMS" },
+  { k:"splitter",  n:"SPLITTER",      cost:{ iron_plate:3, gear:2 },    hint:"SENDS ITEMS AHEAD AND RIGHT" },
+  { k:"depot",     n:"DEPOT",         cost:{ iron_plate:4 },            hint:"DELIVERS ITEMS TO YOUR STOCK" },
+  { k:"delete",    n:"DECONSTRUCT",   cost:null,                        hint:"REMOVES A BUILDING, FULL REFUND" },
+];
+const BUILD = {};
+for (const b of BUILDINGS) BUILD[b.k] = b;
+// Short names keep the cost column inside the panel at scale 2.
+const SHORT = { iron_plate:"PLATE", gear:"GEAR", stone:"STONE", copper_plate:"COPPER" };
+function costStr(b) {
+  if (!b.cost) return "REFUNDS ALL";
+  const p = [];
+  for (const k in b.cost) p.push(b.cost[k] + " " + (SHORT[k] || ITEM[k].n));
+  return p.join(" ");
+}
+
+/* ============================ WORLD (deterministic) ====================
+   The terrain is generated from a constant seed, so it is byte-identical
+   on every load and never needs saving — only the player's buildings do. */
+const TILE = 32, WT = 40, HT = 30;
+const terrain = new Uint8Array(WT * HT);   // 0 floor, 1 rock (impassable)
+const oreMap  = new Uint8Array(WT * HT);   // 0 none, else index+1 into ORE_KEYS
+const ORE_KEYS = ["iron_ore", "copper_ore", "coal", "stone", "sand"];
+
+function lcg(seed) { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+function hash2(x, y, i) {
+  let h = (x * 374761393 + y * 668265263 + i * 2246822519) | 0;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+const PATCHES = [
+  { x:10, y:13, r:2.6, t:0 }, { x:31, y:7,  r:3.4, t:0 }, { x:22, y:26, r:3.0, t:0 },
+  { x:17, y:9,  r:2.8, t:1 }, { x:30, y:21, r:3.2, t:1 },
+  { x:14, y:22, r:2.8, t:2 }, { x:35, y:13, r:3.0, t:2 },
+  { x:5,  y:22, r:2.6, t:3 }, { x:25, y:3,  r:3.0, t:3 },
+  { x:33, y:26, r:3.0, t:4 }, { x:4,  y:7,  r:2.6, t:4 },
+];
+const ROCKS = [
+  { x:20, y:15, r:2.0 }, { x:26, y:11, r:1.6 }, { x:12, y:4, r:2.0 },
+  { x:8,  y:27, r:1.8 }, { x:37, y:20, r:1.5 }, { x:19, y:2, r:1.4 },
+];
+(function generateWorld() {
+  const rnd = lcg(20260722);
+  for (const p of PATCHES) {
+    const R = Math.ceil(p.r) + 1;
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      const x = p.x + dx, y = p.y + dy;
+      if (x < 1 || y < 1 || x >= WT - 1 || y >= HT - 1) continue;
+      const d = Math.sqrt(dx * dx + dy * dy) + rnd() * 0.9 - 0.45;
+      if (d <= p.r) oreMap[y * WT + x] = p.t + 1;
+    }
+  }
+  for (const p of ROCKS) {
+    const R = Math.ceil(p.r) + 1;
+    for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+      const x = p.x + dx, y = p.y + dy;
+      if (x < 1 || y < 1 || x >= WT - 1 || y >= HT - 1) continue;
+      if (oreMap[y * WT + x]) continue;
+      const d = Math.sqrt(dx * dx + dy * dy) + rnd() * 0.8 - 0.4;
+      if (d <= p.r) terrain[y * WT + x] = 1;
+    }
+  }
+  for (let x = 0; x < WT; x++) { terrain[x] = 1; terrain[(HT - 1) * WT + x] = 1; }
+  for (let y = 0; y < HT; y++) { terrain[y * WT] = 1; terrain[y * WT + WT - 1] = 1; }
+})();
+const oreAt   = (x, y) => (x < 0 || y < 0 || x >= WT || y >= HT) ? null : (oreMap[y * WT + x] ? ORE_KEYS[oreMap[y * WT + x] - 1] : null);
+const isRock  = (x, y) => (x < 0 || y < 0 || x >= WT || y >= HT) ? true : terrain[y * WT + x] === 1;
+
+/* ============================ SAVE STATE =============================== */
+const SPAWN_X = 8, SPAWN_Y = 17;
+function defaults() {
+  return {
+    ver: 1,
+    px: SPAWN_X * TILE + 16, py: SPAWN_Y * TILE + 16, dir: 2,
+    inv:   { iron_plate: 40, gear: 12, stone: 20 },
+    known: { iron_plate: 1, gear: 1, stone: 1 },
+    made: {}, delivered: {},
+    grid: { "12,17": { t:"depot", d:0, x:12, y:17 } },
+    held: "belt", holdDir: 1,
+    tut: 0, seenTutorial: false, won: false,
+    totalDelivered: 0,
+  };
+}
+/* Deep-merge saved data over fresh defaults so old saves never break when
+   new fields are introduced. Dynamic keys (grid tiles, inventory) survive. */
+function merge(def, saved) {
+  if (saved == null || typeof saved !== "object") return def;
+  if (Array.isArray(def)) return Array.isArray(saved) ? saved : def;
+  const out = {};
+  for (const k in def) {
+    if (def[k] && typeof def[k] === "object" && !Array.isArray(def[k])) out[k] = merge(def[k], saved[k]);
+    else out[k] = (k in saved) ? saved[k] : def[k];
+  }
+  for (const k in saved) if (!(k in out)) out[k] = saved[k];
+  return out;
+}
+let S = merge(defaults(), GG.load(SLUG, null));
+
+const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+const DNAME = ["UP", "RIGHT", "DOWN", "LEFT"];
+const gkey = (x, y) => x + "," + y;
+const at = (x, y) => S.grid[gkey(x, y)] || null;
+
+/* Repair / normalise everything that came out of the save file. */
+(function sanitize() {
+  if (typeof S.grid !== "object" || !S.grid) S.grid = {};
+  for (const k in S.grid) {
+    const e = S.grid[k];
+    const parts = String(k).split(",");
+    const x = parseInt(parts[0], 10), y = parseInt(parts[1], 10);
+    if (!e || typeof e !== "object" || !BUILD[e.t] || e.t === "delete" ||
+        !isFinite(x) || !isFinite(y) || x < 0 || y < 0 || x >= WT || y >= HT || isRock(x, y)) {
+      delete S.grid[k]; continue;
+    }
+    e.x = x; e.y = y;
+    e.d = ((e.d | 0) % 4 + 4) % 4;
+    e.cnt = +e.cnt || 0; e.ipm = +e.ipm || 0; e.win = +e.win || 0;
+    e.blockT = 0; e.starveT = 0;
+    if (e.t === "belt") {
+      if (!Array.isArray(e.items)) e.items = [];
+      e.items = e.items.filter(it => it && ITEM[it.k]).slice(0, 3);
+      for (const it of e.items) it.p = Math.max(0, Math.min(1, +it.p || 0));
+      e.items.sort((a, b) => b.p - a.p);
+    }
+    if (e.t === "drill" || e.t === "furnace" || e.t === "assembler") {
+      if (!Array.isArray(e.out)) e.out = [];
+      e.out = e.out.filter(k2 => ITEM[k2]).slice(0, 4);
+      e.prog = Math.max(0, Math.min(1, +e.prog || 0));
+    }
+    if (e.t === "furnace" || e.t === "assembler") {
+      if (!e.buf || typeof e.buf !== "object") e.buf = {};
+      for (const b in e.buf) { if (!ITEM[b]) delete e.buf[b]; else e.buf[b] = Math.max(0, e.buf[b] | 0); }
+      const pool = e.t === "furnace" ? FURNACE_RECIPES : ASSEMBLER_RECIPES;
+      if (e.r && pool.indexOf(e.r) < 0) e.r = null;
+      if (!e.r) e.r = null;
+    }
+    if (e.t === "splitter") {
+      if (!Array.isArray(e.buf)) e.buf = [];
+      e.buf = e.buf.filter(k2 => ITEM[k2]).slice(0, 4);
+      e.alt = e.alt ? 1 : 0;
+    }
+  }
+  for (const m of ["inv", "known", "made", "delivered"]) {
+    if (!S[m] || typeof S[m] !== "object") S[m] = {};
+    for (const k in S[m]) { if (!ITEM[k]) delete S[m][k]; else S[m][k] = Math.max(0, S[m][k] | 0); }
+  }
+  for (const k in S.inv) if (S.inv[k] > 0) S.known[k] = 1;
+  if (!BUILD[S.held]) S.held = "belt";
+  S.holdDir = ((S.holdDir | 0) % 4 + 4) % 4;
+  S.dir = ((S.dir | 0) % 4 + 4) % 4;
+  S.px = isFinite(S.px) ? S.px : SPAWN_X * TILE + 16;
+  S.py = isFinite(S.py) ? S.py : SPAWN_Y * TILE + 16;
+  S.px = Math.max(TILE, Math.min(WT * TILE - TILE, S.px));
+  S.py = Math.max(TILE, Math.min(HT * TILE - TILE, S.py));
+  S.tut = Math.max(0, Math.min(99, S.tut | 0));
+  S.totalDelivered = Math.max(0, S.totalDelivered | 0);
+})();
+
+/* ============================ SAVING ===================================
+   Structural changes save immediately. Continuous churn (belt positions,
+   inventory ticking up from deliveries, walking) is coalesced into a
+   throttled flush — never once per frame.                               */
+let dirty = false, sinceFlush = 0;
+function saveNow() { GG.save(SLUG, S); dirty = false; sinceFlush = 0; }
+function markDirty() { dirty = true; }
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
+window.addEventListener("beforeunload", () => saveNow());
+window.addEventListener("blur", () => { if (dirty) saveNow(); });
+
+/* ============================ INVENTORY / UNLOCKS ====================== */
+let toastMsg = "", toastT = 0;
+function toast(m) { toastMsg = m; toastT = 2.6; }
+
+function invCount(k) { return S.inv[k] | 0; }
+function addInv(k, n) {
+  S.inv[k] = (S.inv[k] | 0) + n;
+  if (S.inv[k] <= 0) delete S.inv[k];
+  markDirty();
+}
+function markKnown(k) {
+  if (S.known[k]) return;
+  S.known[k] = 1;
+  const fresh = [];
+  for (const d of ITEM_DEFS) {
+    if (d.m === "raw" || !d.in) continue;
+    if (!(k in d.in)) continue;
+    if (unlocked(d.k)) fresh.push(d.n);
+  }
+  if (fresh.length) toast("UNLOCKED: " + fresh.slice(0, 3).join(", "));
+  else toast("NEW ITEM: " + ITEM[k].n);
+  saveNow();
+}
+function unlocked(k) {
+  const d = ITEM[k];
+  if (!d) return false;
+  if (d.m === "raw" || !d.in) return true;
+  for (const ing in d.in) if (!S.known[ing]) return false;
+  return true;
+}
+function produced(k, n) {
+  S.made[k] = (S.made[k] | 0) + n;
+  markKnown(k);
+  markDirty();
+}
+function canAfford(b) {
+  if (!b.cost) return true;
+  for (const k in b.cost) if (invCount(k) < b.cost[k]) return false;
+  return true;
+}
+function missingStr(b) {
+  const p = [];
+  for (const k in b.cost) if (invCount(k) < b.cost[k]) p.push((b.cost[k] - invCount(k)) + " " + (SHORT[k] || ITEM[k].n));
+  return "NEED " + p.join(" AND ");
+}
+
+/* ============================ SIMULATION =============================== */
+const BELT_SPEED = 1.7;   // tiles per second
+const GAP        = 0.34;  // minimum spacing between items on one belt
+const DRILL_T    = 2.0;   // seconds per ore
+const OUTCAP     = 4;     // machine output buffer
+const MINE_T     = 0.9;   // seconds to hand-mine one ore
+
+/* Can tile (tx,ty) take `item` arriving from (fx,fy)? Performs the move. */
+function tryAccept(tx, ty, item, fx, fy) {
+  const e = at(tx, ty);
+  if (!e) return false;
+  switch (e.t) {
+    case "belt": {
+      // A belt never accepts from the tile it points into (no back-feeding).
+      if (tx + DX[e.d] === fx && ty + DY[e.d] === fy) return false;
+      const n = e.items.length;
+      if (n >= 3) return false;
+      if (n > 0 && e.items[n - 1].p < GAP) return false;
+      e.items.push({ k: item, p: 0 });
+      return true;
+    }
+    case "furnace":
+    case "assembler": {
+      if (!e.r) return false;
+      const rec = ITEM[e.r];
+      const need = rec.in[item];
+      if (!need) return false;
+      if ((e.buf[item] | 0) >= need * 4) return false;
+      e.buf[item] = (e.buf[item] | 0) + 1;
+      return true;
+    }
+    case "splitter":
+      if (e.buf.length >= 4) return false;
+      e.buf.push(item);
+      return true;
+    case "depot":
+      addInv(item, 1);
+      S.delivered[item] = (S.delivered[item] | 0) + 1;
+      S.totalDelivered++;
+      e.cnt++;
+      e.lit = 0.25;
+      markKnown(item);
+      if (item === "rocket" && !S.won) { S.won = true; toast("ROCKET DELIVERED! FACTORY COMPLETE!"); saveNow(); }
+      return true;
+    default:
+      return false;
+  }
+}
+function hasInputs(e, rec) {
+  for (const k in rec.in) if ((e.buf[k] | 0) < rec.in[k]) return false;
+  return true;
+}
+
+function simulate(dt) {
+  for (const key in S.grid) {
+    const e = S.grid[key];
+    if (!e) continue;
+    if (e.lit > 0) e.lit -= dt;
+
+    /* ---- production ---- */
+    if (e.t === "drill") {
+      const ore = oreAt(e.x, e.y);
+      if (!ore) { e.starveT += dt; }
+      else if (e.out.length >= 2) { e.blockT += dt; }
+      else {
+        e.starveT = 0;
+        e.prog += dt / DRILL_T;
+        if (e.prog >= 1) { e.prog = 0; e.out.push(ore); produced(ore, 1); }
+      }
+    } else if (e.t === "furnace" || e.t === "assembler") {
+      if (!e.r) { e.starveT += dt; }
+      else {
+        const rec = ITEM[e.r];
+        if (e.prog > 0) {
+          if (e.out.length >= OUTCAP) e.blockT += dt;
+          else {
+            e.blockT = 0;
+            e.prog += dt / rec.t;
+            if (e.prog >= 1) {
+              e.prog = 0;
+              for (let i = 0; i < rec.out; i++) e.out.push(e.r);
+              produced(e.r, rec.out);
+            }
+          }
+        } else if (e.out.length >= OUTCAP) { e.blockT += dt; }
+        else if (hasInputs(e, rec)) {
+          for (const k in rec.in) e.buf[k] -= rec.in[k];
+          e.prog = 0.0001; e.starveT = 0;
+          markDirty();
+        } else e.starveT += dt;
+      }
+    }
+
+    /* ---- output pushing ---- */
+    if ((e.t === "drill" || e.t === "furnace" || e.t === "assembler") && e.out.length) {
+      const tx = e.x + DX[e.d], ty = e.y + DY[e.d];
+      if (tryAccept(tx, ty, e.out[0], e.x, e.y)) { e.out.shift(); e.cnt++; e.blockT = 0; markDirty(); }
+      else e.blockT += dt;
+    }
+    if (e.t === "splitter") {
+      if (e.buf.length) {
+        const it = e.buf[0], dirs = [e.d, (e.d + 1) % 4];
+        let moved = false;
+        for (let i = 0; i < 2 && !moved; i++) {
+          const d = dirs[(e.alt + i) % 2];
+          if (tryAccept(e.x + DX[d], e.y + DY[d], it, e.x, e.y)) {
+            e.buf.shift(); e.cnt++; e.blockT = 0; e.starveT = 0;
+            e.alt = (e.alt + i + 1) % 2; moved = true; markDirty();
+          }
+        }
+        if (!moved) e.blockT += dt;
+      } else e.starveT += dt;
+    }
+
+    /* ---- belts ---- */
+    if (e.t === "belt") {
+      const n = e.items.length;
+      if (n === 0) { e.starveT += dt; e.blockT = 0; }
+      else {
+        e.starveT = 0;
+        for (let i = 0; i < n; i++) {
+          const it = e.items[i];
+          const maxP = i === 0 ? 1 : e.items[i - 1].p - GAP;
+          it.p = Math.min(it.p + BELT_SPEED * dt, maxP);
+          if (it.p < 0) it.p = 0;
+        }
+        if (e.items[0].p >= 1) {
+          const tx = e.x + DX[e.d], ty = e.y + DY[e.d];
+          if (tryAccept(tx, ty, e.items[0].k, e.x, e.y)) { e.items.shift(); e.cnt++; e.blockT = 0; markDirty(); }
+          else e.blockT += dt;
+        } else e.blockT = 0;
+      }
+    }
+
+    /* ---- throughput window (2s buckets, smoothed) ---- */
+    e.win += dt;
+    if (e.win >= 2) { e.ipm = Math.round(e.ipm * 0.5 + e.cnt * 30 * 0.5); e.cnt = 0; e.win = 0; }
+  }
+}
+
+function statusOf(e) {
+  if (e.t === "depot") return e.ipm > 0 ? { s: "RECEIVING", c: C_GOOD } : { s: "IDLE", c: C_DIM };
+  if (e.blockT > 0.6) return { s: "BACKED UP", c: C_BAD };
+  if ((e.t === "furnace" || e.t === "assembler") && !e.r) return { s: "NO RECIPE SET", c: C_ORG_L };
+  if (e.starveT > 0.6) return { s: "STARVED", c: C_ORG_L };
+  return { s: e.t === "belt" ? "FLOWING" : "RUNNING", c: C_GOOD };
+}
+function statusLight(e) {
+  if (e.blockT > 0.6) return C_BAD;
+  if ((e.t === "furnace" || e.t === "assembler") && !e.r) return C_ORG_L;
+  if (e.starveT > 0.6) return C_DIM;
+  return C_GOOD;
+}
+
+/* ============================ BUILD / REMOVE =========================== */
+const RANGE = 6;
+function inRange(x, y) {
+  const ptx = Math.floor(S.px / TILE), pty = Math.floor(S.py / TILE);
+  return Math.max(Math.abs(x - ptx), Math.abs(y - pty)) <= RANGE;
+}
+function place(x, y, kind) {
+  if (!inRange(x, y)) { toast("TOO FAR AWAY - WALK CLOSER"); return false; }
+  if (isRock(x, y)) { toast("CANNOT BUILD ON ROCK"); return false; }
+  if (at(x, y)) { toast("TILE ALREADY OCCUPIED"); return false; }
+  const b = BUILD[kind];
+  if (!b || kind === "delete") return false;
+  if (kind === "drill" && !oreAt(x, y)) { toast("DRILLS MUST SIT ON AN ORE TILE"); return false; }
+  if (!canAfford(b)) { toast(missingStr(b)); return false; }
+  for (const k in b.cost) addInv(k, -b.cost[k]);
+  const e = { t: kind, d: S.holdDir, x, y, cnt: 0, ipm: 0, win: 0, blockT: 0, starveT: 0 };
+  if (kind === "belt") e.items = [];
+  if (kind === "drill") { e.out = []; e.prog = 0; }
+  if (kind === "furnace" || kind === "assembler") { e.buf = {}; e.out = []; e.prog = 0; e.r = null; }
+  if (kind === "splitter") { e.buf = []; e.alt = 0; }
+  S.grid[gkey(x, y)] = e;
+  saveNow();
+  return true;
+}
+function removeAt(x, y) {
+  const e = at(x, y);
+  if (!e) return false;
+  if (!inRange(x, y)) { toast("TOO FAR AWAY - WALK CLOSER"); return false; }
+  const b = BUILD[e.t];
+  if (b && b.cost) for (const k in b.cost) addInv(k, b.cost[k]);
+  // items sitting inside the machine go back to your stock, nothing is lost
+  if (e.items) for (const it of e.items) addInv(it.k, 1);
+  if (Array.isArray(e.buf)) for (const k of e.buf) addInv(k, 1);
+  else if (e.buf) for (const k in e.buf) if (e.buf[k] > 0) addInv(k, e.buf[k]);
+  if (e.out) for (const k of e.out) addInv(k, 1);
+  delete S.grid[gkey(x, y)];
+  saveNow();
+  toast("DECONSTRUCTED - MATERIALS REFUNDED");
+  return true;
+}
+function rotateAt(x, y) {
+  const e = at(x, y);
+  if (!e) return false;
+  if (e.t === "depot") { toast("DEPOTS ACCEPT FROM EVERY SIDE"); return false; }
+  if (!inRange(x, y)) { toast("TOO FAR AWAY - WALK CLOSER"); return false; }
+  e.d = (e.d + 1) % 4;
+  saveNow();
+  return true;
+}
+
+/* ============================ INPUT ==================================== */
+const keys = Object.create(null);
+let view = "world";          // world | build | inspect | recipe | tech | stats | help
+let sel = null;              // {x,y} of the inspected machine
+let recipePage = 0, techPage = 0, statsPage = 0;
+let mouseTile = null, mx = -1, my = -1;
+let mineProg = 0, walked = 0, lastTileKey = "";
+let anim = 0;
+
+function targetTile() {
+  if (mouseTile) return mouseTile;
+  const ptx = Math.floor(S.px / TILE), pty = Math.floor(S.py / TILE);
+  return { x: ptx + DX[S.dir], y: pty + DY[S.dir] };
+}
+function closeAll() { view = "world"; sel = null; }
+
+window.addEventListener("keydown", (ev) => {
+  const k = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "Tab"].indexOf(ev.key) >= 0) ev.preventDefault();
+  keys[k] = true;
+  if (k === "Escape") { if (view === "recipe") view = "inspect"; else closeAll(); return; }
+  if (k === "h" || k === "?") { view = (view === "help" ? "world" : "help"); return; }
+  if (k === "t") { if (view === "tech") view = "world"; else { view = "tech"; techPage = 0; } return; }
+  if (k === "Tab") { if (view === "stats") view = "world"; else { view = "stats"; statsPage = 0; } return; }
+  if (k === "k" && tutActive()) { advanceTutorialSkip(); return; }
+
+  if (view === "build") {
+    const i = "1234567".indexOf(k);
+    if (i >= 0 && i < BUILDINGS.length) { pickBuild(BUILDINGS[i].k); return; }
+    if (k === "e") { view = "world"; return; }
+    return;
+  }
+  if (view === "recipe") {
+    if (k === "ArrowLeft") { recipePage = Math.max(0, recipePage - 1); return; }
+    if (k === "ArrowRight") { recipePage++; return; }
+    return;
+  }
+  if (view === "tech") {
+    if (k === "ArrowLeft") { techPage = Math.max(0, techPage - 1); return; }
+    if (k === "ArrowRight") { techPage++; return; }
+    return;
+  }
+  if (view === "stats") {
+    if (k === "ArrowLeft") { statsPage = Math.max(0, statsPage - 1); return; }
+    if (k === "ArrowRight") { statsPage++; return; }
+    return;
+  }
+  if (view === "inspect") {
+    if (k === "r" && sel) { rotateAt(sel.x, sel.y); return; }
+    if (k === "x" && sel) { removeAt(sel.x, sel.y); closeAll(); return; }
+    return;
+  }
+
+  /* ---- world ---- */
+  if (k === "e") { primary(); return; }
+  if (k === "r") {
+    const t = targetTile();
+    if (at(t.x, t.y)) rotateAt(t.x, t.y);
+    else { S.holdDir = (S.holdDir + 1) % 4; saveNow(); }
+    return;
+  }
+  if (k === "x") { const t = targetTile(); removeAt(t.x, t.y); return; }
+  if (k === " ") { spaceAction(); return; }
+});
+window.addEventListener("keyup", (ev) => { keys[ev.key.length === 1 ? ev.key.toLowerCase() : ev.key] = false; });
+
+function primary() {
+  const t = targetTile();
+  if (at(t.x, t.y)) { sel = { x: t.x, y: t.y }; view = "inspect"; }
+  else view = "build";
+}
+function pickBuild(kind) {
+  S.held = kind;
+  view = "world";
+  saveNow();
+  toast(kind === "delete" ? "HELD: DECONSTRUCT - PRESS SPACE ON A BUILDING" : "HELD: " + BUILD[kind].n + " - PRESS SPACE TO PLACE");
+}
+function spaceAction() {
+  const t = targetTile();
+  const e = at(t.x, t.y);
+  if (S.held === "delete") { if (e) removeAt(t.x, t.y); else toast("NOTHING TO DECONSTRUCT HERE"); return; }
+  if (e) { toast("TILE OCCUPIED - PRESS X TO REMOVE"); return; }
+  if (!place(t.x, t.y, S.held)) {
+    // fall back to hand-mining if the tile is bare ore
+    if (!at(t.x, t.y) && oreAt(t.x, t.y) && inRange(t.x, t.y)) toast("HOLD SPACE TO MINE THIS ORE BY HAND");
+  }
+}
+
+/* ---- mouse ---- */
+function canvasPos(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) * (W / r.width), y: (ev.clientY - r.top) * (H / r.height) };
+}
+cv.addEventListener("mousemove", (ev) => { const p = canvasPos(ev); mx = p.x; my = p.y; });
+cv.addEventListener("mouseleave", () => { mx = my = -1; });
+cv.addEventListener("click", (ev) => {
+  const p = canvasPos(ev);
+  mx = p.x; my = p.y;
+  for (let i = hots.length - 1; i >= 0; i--) {
+    const h = hots[i];
+    if (p.x >= h.x && p.x < h.x + h.w && p.y >= h.y && p.y < h.y + h.h) { h.fn(); return; }
+  }
+});
+cv.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+/* ============================ TUTORIAL ================================= */
+function countType(t) { let n = 0; for (const k in S.grid) if (S.grid[k].t === t) n++; return n; }
+function anyFurnaceRecipe() { for (const k in S.grid) { const e = S.grid[k]; if (e.t === "furnace" && e.r) return true; } return false; }
+const TUT = [
+  { t: "WELCOME TO YOUR FACTORY. USE WASD OR THE ARROW KEYS TO WALK AROUND.", ok: () => walked >= 3 },
+  { t: "THE SPECKLED TILES ARE ORE. STAND NEXT TO IRON ORE SO A TILE OF IT IS HIGHLIGHTED.", ok: () => { const t = targetTile(); return oreAt(t.x, t.y) === "iron_ore" && !at(t.x, t.y); } },
+  { t: "PRESS E TO OPEN THE BUILD MENU, THEN CHOOSE MINING DRILL.", ok: () => S.held === "drill" },
+  { t: "NOW PRESS SPACE TO PLACE THE DRILL ON THAT IRON ORE TILE.", ok: () => countType("drill") >= 1 },
+  { t: "DRILLS PUSH ORE OUT THE FRONT. LAY 3 CONVEYOR BELTS LEADING AWAY. PRESS R TO ROTATE.", ok: () => countType("belt") >= 3 },
+  { t: "PUT A FURNACE AT THE END OF THE BELT LINE SO ORE RIDES INTO IT.", ok: () => countType("furnace") >= 1 },
+  { t: "PRESS E ON THE FURNACE AND SET ITS RECIPE TO IRON PLATE.", ok: () => anyFurnaceRecipe() },
+  { t: "BELT THE PLATES INTO THE DEPOT. DELIVERED ITEMS UNLOCK NEW RECIPES.", ok: () => (S.delivered["iron_plate"] | 0) > 0 },
+  { t: "THAT IS THE WHOLE LOOP. PRESS T FOR THE TECH TREE, TAB FOR STATS, H FOR HELP.", ok: () => false, last: true },
+];
+function tutActive() { return !S.seenTutorial && S.tut < TUT.length; }
+function advanceTutorialSkip() {
+  S.seenTutorial = true;
+  toast("TUTORIAL CLOSED - PRESS H TO REPLAY IT");
+  saveNow();
+}
+function tutTick() {
+  if (!tutActive()) return;
+  const step = TUT[S.tut];
+  if (step.ok()) { S.tut++; if (S.tut >= TUT.length) S.seenTutorial = true; saveNow(); }
+}
+
+/* ============================ DRAW HELPERS ============================= */
+let hots = [];
+function hot(x, y, w, h, fn) { hots.push({ x, y, w, h, fn }); }
+const over = (x, y, w, h) => mx >= x && mx < x + w && my >= y && my < y + h;
+
+function fit(s, maxW, sc) {
+  s = String(s);
+  while (s.length > 1 && PX.measure(s, sc) > maxW) s = s.slice(0, -1);
+  return s;
+}
+function wrap(s, maxW, sc) {
+  const words = String(s).split(" ");
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    const t = cur ? cur + " " + w : w;
+    if (PX.measure(t, sc) <= maxW || !cur) cur = t;
+    else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function panel(x, y, w, h, title) {
+  PX.px(ctx, x, y, w, h, C_INK);
+  PX.px(ctx, x, y, w, 2, C_ORG_D);
+  PX.px(ctx, x, y + h - 2, w, 2, C_ORG_D);
+  PX.px(ctx, x, y, 2, h, C_ORG_D);
+  PX.px(ctx, x + w - 2, y, 2, h, C_ORG_D);
+  PX.px(ctx, x + 4, y + 4, w - 8, 1, "#1c2026");
+  if (title) PX.textCentered(ctx, title, x + w / 2, y + 14, 3, C_ORG_L);
+}
+function button(label, x, y, w, h, fn, opt) {
+  opt = opt || {};
+  const hov = over(x, y, w, h);
+  const dis = !!opt.disabled;
+  PX.px(ctx, x, y, w, h, dis ? "#1a1d22" : (hov ? "#3a4048" : "#262b31"));
+  const bc = dis ? "#33383f" : (opt.accent ? C_ORG : (hov ? C_ORG_L : C_MET));
+  PX.px(ctx, x, y, w, 1, bc); PX.px(ctx, x, y + h - 1, w, 1, bc);
+  PX.px(ctx, x, y, 1, h, bc); PX.px(ctx, x + w - 1, y, 1, h, bc);
+  const col = dis ? "#5a606a" : (hov ? C_ORG_L : C_TEXT);
+  PX.textCentered(ctx, fit(label, w - 16, 2), x + w / 2, y + (h - 14) / 2, 2, col);
+  if (!dis) hot(x, y, w, h, fn);
+}
+function chip(x, y, k) {           // small item colour swatch
+  const d = ITEM[k];
+  PX.px(ctx, x, y, 12, 12, "#1a1d22");
+  PX.px(ctx, x + 1, y + 1, 10, 10, d ? d.c : C_DIM);
+}
+// clipped fill, used for scrolling belt treads
+function pxc(x, y, w, h, col, cx, cy, cw, ch) {
+  const x0 = Math.max(x, cx), y0 = Math.max(y, cy);
+  const x1 = Math.min(x + w, cx + cw), y1 = Math.min(y + h, cy + ch);
+  if (x1 > x0 && y1 > y0) PX.px(ctx, x0, y0, x1 - x0, y1 - y0, col);
+}
+
+/* ============================ TILE ART ================================= */
+const VIEW_Y = 30, VIEW_H = 324;      // world viewport band (top bar 30, bottom bar 30)
+let camX = 0, camY = 0;
+
+function drawFloor(sx, sy, x, y) {
+  PX.px(ctx, sx, sy, TILE, TILE, ((x + y) & 1) ? C_FLOOR1 : C_FLOOR2);
+  PX.px(ctx, sx, sy + TILE - 1, TILE, 1, C_GRID);
+  PX.px(ctx, sx + TILE - 1, sy, 1, TILE, C_GRID);
+}
+function drawRock(sx, sy, x, y) {
+  PX.px(ctx, sx, sy, TILE, TILE, C_ROCK);
+  for (let i = 0; i < 3; i++) {
+    const a = hash2(x, y, i * 7 + 1), b = hash2(x, y, i * 7 + 2);
+    PX.px(ctx, sx + 3 + Math.floor(a * 18), sy + 3 + Math.floor(b * 18), 8, 7, C_ROCKL);
+  }
+  PX.px(ctx, sx, sy, TILE, 2, "#2c3037");
+}
+function drawOre(sx, sy, x, y, key) {
+  const c = ITEM[key].c;
+  for (let i = 0; i < 7; i++) {
+    const a = hash2(x, y, i * 3 + 5), b = hash2(x, y, i * 3 + 6);
+    const px0 = sx + 2 + Math.floor(a * 25), py0 = sy + 2 + Math.floor(b * 25);
+    PX.px(ctx, px0, py0, 5, 5, c);
+    PX.px(ctx, px0, py0, 5, 1, "#00000022");
+  }
+}
+function arrow(sx, sy, d, col) {     // 10x10 triangle centred in the tile
+  const cx = sx + 16, cy = sy + 16;
+  for (let i = 0; i < 5; i++) {
+    const len = 10 - i * 2;
+    if (d === 1) PX.px(ctx, cx + 1 + i, cy - len / 2, 2, len, col);
+    else if (d === 3) PX.px(ctx, cx - 3 - i, cy - len / 2, 2, len, col);
+    else if (d === 2) PX.px(ctx, cx - len / 2, cy + 1 + i, len, 2, col);
+    else PX.px(ctx, cx - len / 2, cy - 3 - i, len, 2, col);
+  }
+}
+function drawBelt(sx, sy, e) {
+  PX.px(ctx, sx, sy, TILE, TILE, "#2f343b");
+  PX.px(ctx, sx + 2, sy + 2, 28, 28, "#23272d");
+  const off = (anim * BELT_SPEED * 32) % 8;
+  for (let i = -1; i < 5; i++) {
+    const q = i * 8 + off;
+    if (e.d === 1)      pxc(sx + 2 + q, sy + 5, 3, 22, "#3f454e", sx + 2, sy + 2, 28, 28);
+    else if (e.d === 3) pxc(sx + 30 - q, sy + 5, 3, 22, "#3f454e", sx + 2, sy + 2, 28, 28);
+    else if (e.d === 2) pxc(sx + 5, sy + 2 + q, 22, 3, "#3f454e", sx + 2, sy + 2, 28, 28);
+    else                pxc(sx + 5, sy + 30 - q, 22, 3, "#3f454e", sx + 2, sy + 2, 28, 28);
+  }
+  arrow(sx, sy, e.d, "#4d535c");
+  PX.px(ctx, sx + 2, sy + 2, 28, 1, "#3a4048");
+}
+function drawItem(sx, sy, k) {
+  const d = ITEM[k];
+  PX.px(ctx, sx - 5, sy - 5, 10, 10, C_INK);
+  PX.px(ctx, sx - 4, sy - 4, 8, 8, d ? d.c : C_DIM);
+}
+function drawLight(sx, sy, e) {
+  PX.px(ctx, sx + 3, sy + 3, 5, 5, "#15181c");
+  const c = statusLight(e);
+  const blink = (c === C_GOOD) ? (Math.floor(anim * 3) % 2 === 0) : true;
+  PX.px(ctx, sx + 4, sy + 4, 3, 3, blink ? c : "#2a2e35");
+}
+function drawDrill(sx, sy, e) {
+  PX.px(ctx, sx + 1, sy + 1, 30, 30, C_MET_D);
+  PX.px(ctx, sx + 4, sy + 4, 24, 24, C_MET);
+  const spin = Math.floor(anim * 6) % 2;
+  PX.px(ctx, sx + 11, sy + 11, 10, 10, C_ORG_D);
+  PX.px(ctx, sx + 13 + spin, sy + 13, 6, 6, C_ORG);
+  for (const [ox, oy] of [[5, 5], [23, 5], [5, 23], [23, 23]]) PX.px(ctx, sx + ox, sy + oy, 4, 4, C_MET_L);
+  const nx = sx + 16 + DX[e.d] * 13, ny = sy + 16 + DY[e.d] * 13;
+  PX.px(ctx, nx - 4, ny - 4, 8, 8, C_ORG_D);
+  arrow(sx, sy, e.d, "#00000000");
+  drawLight(sx, sy, e);
+}
+function drawFurnace(sx, sy, e) {
+  PX.px(ctx, sx + 1, sy + 1, 30, 30, C_MET_D);
+  PX.px(ctx, sx + 4, sy + 4, 24, 24, "#5a6068");
+  const hot0 = e.prog > 0;
+  const f = Math.floor(anim * 8) % 2;
+  PX.px(ctx, sx + 9, sy + 12, 14, 12, hot0 ? (f ? C_ORG : C_ORG_L) : "#23262b");
+  if (hot0) PX.px(ctx, sx + 12, sy + 15, 8, 6, f ? C_ORG_L : "#ffe0a0");
+  PX.px(ctx, sx + 8, sy + 6, 5, 4, "#3a3f47");
+  PX.px(ctx, sx + 19, sy + 6, 5, 4, "#3a3f47");
+  // progress bar along the bottom edge
+  PX.px(ctx, sx + 4, sy + 26, 24, 3, "#23262b");
+  if (e.prog > 0) PX.px(ctx, sx + 4, sy + 26, Math.max(1, Math.round(24 * e.prog)), 3, C_ORG);
+  arrow(sx, sy, e.d, "#00000000");
+  const ax = sx + 16 + DX[e.d] * 14, ay = sy + 16 + DY[e.d] * 14;
+  PX.px(ctx, ax - 3, ay - 3, 6, 6, C_ORG_D);
+  drawLight(sx, sy, e);
+}
+function drawAssembler(sx, sy, e) {
+  PX.px(ctx, sx + 1, sy + 1, 30, 30, "#565c66");
+  PX.px(ctx, sx + 4, sy + 4, 24, 24, C_MET_D);
+  const step = Math.floor(anim * 5) % 4;
+  const cols = [C_MET, C_ORG_D, C_MET_L, C_ORG];
+  PX.px(ctx, sx + 10, sy + 10, 12, 12, e.prog > 0 ? cols[step] : "#3a3f47");
+  for (const [ox, oy] of [[5, 5], [23, 5], [5, 23], [23, 23]]) PX.px(ctx, sx + ox, sy + oy, 4, 4, C_MET_L);
+  PX.px(ctx, sx + 4, sy + 26, 24, 3, "#23262b");
+  if (e.prog > 0) PX.px(ctx, sx + 4, sy + 26, Math.max(1, Math.round(24 * e.prog)), 3, C_ORG);
+  const ax = sx + 16 + DX[e.d] * 14, ay = sy + 16 + DY[e.d] * 14;
+  PX.px(ctx, ax - 3, ay - 3, 6, 6, C_ORG_D);
+  drawLight(sx, sy, e);
+}
+function drawSplitter(sx, sy, e) {
+  PX.px(ctx, sx + 1, sy + 1, 30, 30, C_MET_D);
+  PX.px(ctx, sx + 4, sy + 4, 24, 24, "#33383f");
+  PX.px(ctx, sx + 12, sy + 12, 8, 8, C_MET_L);
+  const d2 = (e.d + 1) % 4;
+  for (const d of [e.d, d2]) {
+    const ax = sx + 16 + DX[d] * 10, ay = sy + 16 + DY[d] * 10;
+    PX.px(ctx, ax - 3, ay - 3, 6, 6, C_ORG);
+    const bx = sx + 16 + DX[d] * 14, by = sy + 16 + DY[d] * 14;
+    PX.px(ctx, bx - 2, by - 2, 4, 4, C_ORG_L);
+  }
+  drawLight(sx, sy, e);
+}
+function drawDepot(sx, sy, e) {
+  PX.px(ctx, sx + 1, sy + 1, 30, 30, C_ORG_D);
+  PX.px(ctx, sx + 4, sy + 4, 24, 24, "#33383f");
+  PX.px(ctx, sx + 8, sy + 8, 16, 16, "#23262b");
+  PX.px(ctx, sx + 12, sy + 12, 8, 8, e.lit > 0 ? C_ORG_L : C_ORG);
+  for (const [ox, oy] of [[5, 5], [23, 5], [5, 23], [23, 23]]) PX.px(ctx, sx + ox, sy + oy, 4, 4, C_MET_L);
+  PX.px(ctx, sx + 3, sy + 3, 5, 5, "#15181c");
+  PX.px(ctx, sx + 4, sy + 4, 3, 3, e.lit > 0 ? C_GOOD : "#2a2e35");
+}
+function drawMachine(sx, sy, e) {
+  if (e.t === "belt") drawBelt(sx, sy, e);
+  else if (e.t === "drill") drawDrill(sx, sy, e);
+  else if (e.t === "furnace") drawFurnace(sx, sy, e);
+  else if (e.t === "assembler") drawAssembler(sx, sy, e);
+  else if (e.t === "splitter") drawSplitter(sx, sy, e);
+  else if (e.t === "depot") drawDepot(sx, sy, e);
+}
+
+/* ---- ghost preview of the held building ---- */
+function drawGhost(sx, sy) {
+  if (S.held === "delete") return;
+  ctx.globalAlpha = 0.45;
+  const g = { t: S.held, d: S.holdDir, prog: 0, items: [], lit: 0, blockT: 0, starveT: 0, r: "x" };
+  drawMachine(sx, sy, g);
+  ctx.globalAlpha = 1;
+}
+
+/* ---- player: 3-frame walk cycle, 4 directions, all flat rectangles ---- */
+function drawPlayer(sx, sy, dir, frame, moving) {
+  const cx = Math.round(sx), cy = Math.round(sy);
+  const bob = moving && frame === 1 ? 1 : 0;
+  const legA = moving ? (frame === 0 ? -2 : frame === 2 ? 2 : 0) : 0;
+  // legs
+  PX.px(ctx, cx - 5 + (dir === 1 || dir === 3 ? legA : 0), cy + 1, 4, 6, C_PANTS);
+  PX.px(ctx, cx + 1 - (dir === 1 || dir === 3 ? legA : 0), cy + 1, 4, 6, C_PANTS);
+  PX.px(ctx, cx - 5 + (dir === 1 || dir === 3 ? legA : 0), cy + 7, 4, 2, C_BOOT);
+  PX.px(ctx, cx + 1 - (dir === 1 || dir === 3 ? legA : 0), cy + 7, 4, 2, C_BOOT);
+  // torso
+  const bw = (dir === 1 || dir === 3) ? 10 : 12;
+  PX.px(ctx, cx - bw / 2, cy - 8 + bob, bw, 9, C_ORG);
+  PX.px(ctx, cx - bw / 2, cy - 1 + bob, bw, 2, C_ORG_D);
+  // arms
+  if (dir === 1)      PX.px(ctx, cx + 3, cy - 7 + bob + (moving ? legA : 0), 3, 7, C_ORG_D);
+  else if (dir === 3) PX.px(ctx, cx - 6, cy - 7 + bob + (moving ? legA : 0), 3, 7, C_ORG_D);
+  else {
+    PX.px(ctx, cx - 9, cy - 7 + bob + (moving ? legA : 0), 3, 7, C_ORG_D);
+    PX.px(ctx, cx + 6, cy - 7 + bob - (moving ? legA : 0), 3, 7, C_ORG_D);
+  }
+  // head
+  PX.px(ctx, cx - 5, cy - 17 + bob, 10, 9, C_SKIN);
+  PX.px(ctx, cx - 5, cy - 17 + bob, 10, 3, C_HAIR);
+  if (dir === 2) { PX.px(ctx, cx - 3, cy - 12 + bob, 2, 2, C_INK); PX.px(ctx, cx + 1, cy - 12 + bob, 2, 2, C_INK); }
+  else if (dir === 0) PX.px(ctx, cx - 5, cy - 17 + bob, 10, 7, C_HAIR);
+  else if (dir === 1) { PX.px(ctx, cx - 5, cy - 14 + bob, 5, 6, C_HAIR); PX.px(ctx, cx + 1, cy - 12 + bob, 2, 2, C_INK); }
+  else { PX.px(ctx, cx, cy - 14 + bob, 5, 6, C_HAIR); PX.px(ctx, cx - 3, cy - 12 + bob, 2, 2, C_INK); }
+  // hard hat brim
+  PX.px(ctx, cx - 6, cy - 18 + bob, 12, 2, C_ORG_L);
+}
+
+/* ============================ WORLD RENDER ============================= */
+function drawWorld() {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, VIEW_Y, W, VIEW_H);
+  ctx.clip();
+  PX.px(ctx, 0, VIEW_Y, W, VIEW_H, C_BG);
+
+  const x0 = Math.max(0, Math.floor(camX / TILE)), x1 = Math.min(WT - 1, Math.ceil((camX + W) / TILE));
+  const y0 = Math.max(0, Math.floor((camY + VIEW_Y) / TILE)), y1 = Math.min(HT - 1, Math.ceil((camY + VIEW_Y + VIEW_H) / TILE));
+
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const sx = x * TILE - camX, sy = y * TILE - camY;
+    if (isRock(x, y)) { drawRock(sx, sy, x, y); continue; }
+    drawFloor(sx, sy, x, y);
+    const o = oreAt(x, y);
+    if (o) drawOre(sx, sy, x, y, o);
+  }
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const e = at(x, y);
+    if (!e) continue;
+    drawMachine(x * TILE - camX, y * TILE - camY, e);
+  }
+  // items riding belts (drawn above every belt so they never hide under one)
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const e = at(x, y);
+    if (!e || e.t !== "belt") continue;
+    const bx = x * TILE - camX + 16, by = y * TILE - camY + 16;
+    for (const it of e.items) drawItem(bx + DX[e.d] * (it.p - 0.5) * TILE, by + DY[e.d] * (it.p - 0.5) * TILE, it.k);
+  }
+
+  // target-tile highlight
+  const t = targetTile();
+  if (t.x >= 0 && t.y >= 0 && t.x < WT && t.y < HT) {
+    const sx = t.x * TILE - camX, sy = t.y * TILE - camY;
+    const ok = inRange(t.x, t.y) && !isRock(t.x, t.y);
+    const col = !inRange(t.x, t.y) ? C_BAD : (isRock(t.x, t.y) ? C_BAD : C_ORG_L);
+    if (ok && !at(t.x, t.y)) drawGhost(sx, sy);
+    const blink = Math.floor(anim * 4) % 2 === 0 ? col : C_ORG;
+    PX.px(ctx, sx, sy, TILE, 2, blink); PX.px(ctx, sx, sy + TILE - 2, TILE, 2, blink);
+    PX.px(ctx, sx, sy, 2, TILE, blink); PX.px(ctx, sx + TILE - 2, sy, 2, TILE, blink);
+    if (mineProg > 0) {
+      PX.px(ctx, sx + 3, sy + 13, 26, 6, C_INK);
+      PX.px(ctx, sx + 4, sy + 14, Math.round(24 * mineProg), 4, C_ORG_L);
+    }
+  }
+
+  drawPlayer(S.px - camX, S.py - camY + 6, S.dir, playerFrame, playerMoving);
+  ctx.restore();
+}
+
+/* ============================ HUD ====================================== */
+function tileLabel() {
+  const t = targetTile();
+  const e = at(t.x, t.y);
+  if (e) {
+    if (e.t === "belt") return "BELT " + DNAME[e.d];
+    return BUILD[e.t].n;
+  }
+  if (isRock(t.x, t.y)) return "SOLID ROCK";
+  const o = oreAt(t.x, t.y);
+  return o ? ITEM[o].n : "OPEN FLOOR";
+}
+function drawHud() {
+  // ---- top bar ----
+  PX.px(ctx, 0, 0, W, VIEW_Y, C_INK);
+  PX.px(ctx, 0, VIEW_Y - 1, W, 1, C_ORG_D);
+  PX.text(ctx, fit("HELD: " + BUILD[S.held].n, 240, 2), 8, 8, 2, C_ORG_L);
+  PX.textRight(ctx, fit("DELIVERED " + S.totalDelivered, 200, 2), W - 8, 8, 2, C_TEXT);
+
+  // ---- bottom bar ----
+  PX.px(ctx, 0, VIEW_Y + VIEW_H, W, H - VIEW_Y - VIEW_H, C_INK);
+  PX.px(ctx, 0, VIEW_Y + VIEW_H, W, 1, C_ORG_D);
+  const by = VIEW_Y + VIEW_H + 8;
+  PX.text(ctx, fit(tileLabel(), 190, 2), 8, by, 2, C_DIM);
+  PX.textRight(ctx, "E BUILD  R ROTATE  H HELP", W - 8, by, 2, C_DIM);
+
+  // ---- toast ----
+  if (toastT > 0) {
+    const s = fit(toastMsg, 430, 2);
+    const w = PX.measure(s, 2) + 32;
+    const x = Math.round((W - w) / 2);
+    PX.px(ctx, x, 310, w, 30, C_INK);
+    PX.px(ctx, x, 310, w, 1, C_ORG); PX.px(ctx, x, 339, w, 1, C_ORG);
+    PX.px(ctx, x, 310, 1, 30, C_ORG); PX.px(ctx, x + w - 1, 310, 1, 30, C_ORG);
+    PX.textCentered(ctx, s, W / 2, 318, 2, C_ORG_L);
+  }
+}
+
+/* ============================ TUTORIAL PANEL =========================== */
+function drawTutorial() {
+  if (!tutActive()) return;
+  const step = TUT[S.tut];
+  const x = 16, y = 240, w = 480, h = 108;
+  PX.px(ctx, x, y, w, h, C_INK);
+  PX.px(ctx, x, y, w, 2, C_ORG); PX.px(ctx, x, y + h - 2, w, 2, C_ORG);
+  PX.px(ctx, x, y, 2, h, C_ORG); PX.px(ctx, x + w - 2, y, 2, h, C_ORG);
+  const lines = wrap(step.t, w - 32, 2).slice(0, 3);
+  for (let i = 0; i < lines.length; i++) PX.text(ctx, lines[i], x + 16, y + 16 + i * 22, 2, C_TEXT);
+  PX.text(ctx, "STEP " + (S.tut + 1) + " OF " + TUT.length, x + 16, y + 84, 2, C_DIM);
+  PX.textRight(ctx, step.last ? "K  FINISH" : "K  SKIP TUTORIAL", x + w - 16, y + 84, 2, C_ORG_L);
+  hot(x + w - 190, y + 78, 174, 26, advanceTutorialSkip);
+}
+
+/* ============================ BUILD MENU =============================== */
+function drawBuildMenu() {
+  const x = 46, y = 20, w = 420, h = 344;
+  panel(x, y, w, h, "BUILD MENU");
+  const ix = x + 16, iw = w - 32;
+  for (let i = 0; i < BUILDINGS.length; i++) {
+    const b = BUILDINGS[i];
+    const ry = y + 62 + i * 34;
+    const hov = over(ix, ry, iw, 30);
+    const afford = canAfford(b);
+    PX.px(ctx, ix, ry, iw, 30, hov ? "#2c3138" : "#1a1e23");
+    if (S.held === b.k) { PX.px(ctx, ix, ry, 3, 30, C_ORG); }
+    PX.text(ctx, (i + 1) + "  " + b.n, ix + 10, ry + 8, 2, afford ? (hov ? C_ORG_L : C_TEXT) : "#6a707a");
+    PX.textRight(ctx, costStr(b), ix + iw - 10, ry + 8, 2, afford ? C_DIM : C_BAD);
+    hot(ix, ry, iw, 30, () => pickBuild(b.k));
+  }
+  const hb = BUILD[S.held];
+  PX.textCentered(ctx, fit(hb.hint, iw, 2), x + w / 2, y + 306, 2, C_ORG_L);
+  button("CLOSE", x + w / 2 - 70, y + h - 44, 140, 30, () => { view = "world"; });
+}
+
+/* ============================ INSPECTOR ================================ */
+function bufferStr(e) {
+  const p = [];
+  if (e.t === "furnace" || e.t === "assembler") { for (const k in e.buf) if (e.buf[k] > 0) p.push(e.buf[k] + " " + ITEM[k].n); }
+  else if (e.t === "splitter") { const c = {}; for (const k of e.buf) c[k] = (c[k] | 0) + 1; for (const k in c) p.push(c[k] + " " + ITEM[k].n); }
+  else if (e.t === "belt") { const c = {}; for (const it of e.items) c[it.k] = (c[it.k] | 0) + 1; for (const k in c) p.push(c[k] + " " + ITEM[k].n); }
+  return p.length ? p.join(", ") : "EMPTY";
+}
+function outStr(e) {
+  if (!e.out || !e.out.length) return "EMPTY";
+  const c = {};
+  for (const k of e.out) c[k] = (c[k] | 0) + 1;
+  const p = [];
+  for (const k in c) p.push(c[k] + " " + ITEM[k].n);
+  return p.join(", ");
+}
+function drawInspector() {
+  if (!sel) { view = "world"; return; }
+  const e = at(sel.x, sel.y);
+  if (!e) { view = "world"; return; }
+  const x = 46, y = 20, w = 420, h = 344;
+  panel(x, y, w, h, BUILD[e.t].n);
+  const ix = x + 16, iw = w - 32;
+  const st = statusOf(e);
+
+  const lines = [];
+  lines.push(["TILE", sel.x + " , " + sel.y, C_TEXT]);
+  if (e.t !== "depot") lines.push(["FACING", DNAME[e.d], C_TEXT]);
+  if (e.t === "furnace" || e.t === "assembler") lines.push(["RECIPE", e.r ? ITEM[e.r].n : "NOT SET", e.r ? C_ORG_L : C_BAD]);
+  if (e.t === "drill") lines.push(["ORE", oreAt(e.x, e.y) ? ITEM[oreAt(e.x, e.y)].n : "NONE", C_ORG_L]);
+  lines.push(["OUTPUT RATE", e.ipm + " PER MIN", C_TEXT]);
+  lines.push(["STATUS", st.s, st.c]);
+  if (e.t === "furnace" || e.t === "assembler" || e.t === "splitter" || e.t === "belt")
+    lines.push(["HOLDING", bufferStr(e), C_DIM]);
+  if (e.out) lines.push(["READY OUT", outStr(e), C_DIM]);
+
+  for (let i = 0; i < lines.length && i < 7; i++) {
+    const ly = y + 54 + i * 22;
+    PX.text(ctx, lines[i][0], ix, ly, 2, C_DIM);
+    PX.text(ctx, fit(lines[i][1], iw - 156, 2), ix + 156, ly, 2, lines[i][2]);
+  }
+
+  const btns = [];
+  if (e.t === "furnace" || e.t === "assembler") {
+    btns.push(["SET RECIPE", () => { view = "recipe"; recipePage = 0; }, { accent: true }]);
+    btns.push(["LOAD INPUTS", () => loadInputs(e), {}]);
+  }
+  if (e.t !== "depot") btns.push(["ROTATE  R", () => rotateAt(e.x, e.y), {}]);
+  if (e.out && e.out.length) btns.push(["TAKE OUTPUT", () => { for (const k of e.out) addInv(k, 1); e.out.length = 0; saveNow(); toast("OUTPUT MOVED TO YOUR STOCK"); }, {}]);
+  btns.push(["REMOVE  X", () => { removeAt(e.x, e.y); closeAll(); }, {}]);
+  btns.push(["CLOSE", () => closeAll(), {}]);
+
+  const bw = (iw - 16) / 2;
+  for (let i = 0; i < btns.length && i < 6; i++) {
+    const bx = ix + (i % 2) * (bw + 16);
+    const by2 = y + 216 + Math.floor(i / 2) * 38;
+    button(btns[i][0], bx, by2, bw, 30, btns[i][1], btns[i][2]);
+  }
+  PX.textCentered(ctx, "R ROTATE   X REMOVE   ESC CLOSE", x + w / 2, y + h - 26, 2, C_DIM);
+}
+function loadInputs(e) {
+  if (!e.r) { toast("SET A RECIPE FIRST"); return; }
+  const rec = ITEM[e.r];
+  let moved = 0;
+  for (const k in rec.in) {
+    const cap = rec.in[k] * 4;
+    const room = cap - (e.buf[k] | 0);
+    const n = Math.min(room, invCount(k));
+    if (n > 0) { e.buf[k] = (e.buf[k] | 0) + n; addInv(k, -n); moved += n; }
+  }
+  saveNow();
+  toast(moved ? "LOADED " + moved + " ITEMS BY HAND" : "NO MATCHING ITEMS IN STOCK");
+}
+
+/* ============================ RECIPE PICKER ============================ */
+function drawRecipePicker() {
+  const e = sel && at(sel.x, sel.y);
+  if (!e || (e.t !== "furnace" && e.t !== "assembler")) { view = "world"; return; }
+  const pool = e.t === "furnace" ? FURNACE_RECIPES : ASSEMBLER_RECIPES;
+  const list = ["__none__"].concat(pool);
+  const PER = 4, pages = Math.max(1, Math.ceil(list.length / PER));
+  if (recipePage >= pages) recipePage = pages - 1;
+  const x = 26, y = 16, w = 460, h = 344;
+  panel(x, y, w, h, "SELECT RECIPE");
+  const ix = x + 16, iw = w - 32;
+
+  for (let i = 0; i < PER; i++) {
+    const idx = recipePage * PER + i;
+    if (idx >= list.length) break;
+    const k = list[idx];
+    const ry = y + 56 + i * 56;
+    const isNone = k === "__none__";
+    const ok = isNone || unlocked(k);
+    const hov = over(ix, ry, iw, 48);
+    PX.px(ctx, ix, ry, iw, 48, hov && ok ? "#2c3138" : "#1a1e23");
+    if (!isNone && e.r === k) PX.px(ctx, ix, ry, 3, 48, C_ORG);
+    if (isNone) {
+      PX.text(ctx, "CLEAR RECIPE", ix + 12, ry + 6, 2, hov ? C_ORG_L : C_TEXT);
+      PX.text(ctx, "STOP THIS MACHINE", ix + 12, ry + 28, 2, C_DIM);
+    } else {
+      chip(ctx ? ix + 12 : 0, ry + 6, k);
+      PX.text(ctx, ITEM[k].n, ix + 32, ry + 6, 2, ok ? (hov ? C_ORG_L : C_TEXT) : "#5f6570");
+      PX.text(ctx, fit(ok ? recipeStr(k) : "LOCKED - MAKE ITS INGREDIENTS FIRST", iw - 24, 2), ix + 12, ry + 28, 2, ok ? C_DIM : C_BAD);
+      const tm = "IN " + (ITEM[k].t) + "S";
+      PX.textRight(ctx, tm, ix + iw - 12, ry + 6, 2, C_DIM);
+    }
+    if (ok) hot(ix, ry, iw, 48, () => {
+      e.r = isNone ? null : k;
+      if (!isNone) toast("RECIPE SET: " + ITEM[k].n);
+      view = "inspect";
+      saveNow();
+    });
+  }
+  const py2 = y + h - 44;
+  button("< PREV", ix, py2, 110, 30, () => { recipePage = (recipePage - 1 + pages) % pages; });
+  PX.textCentered(ctx, "PAGE " + (recipePage + 1) + " / " + pages, x + w / 2, py2 + 8, 2, C_TEXT);
+  button("NEXT >", ix + iw - 110, py2, 110, 30, () => { recipePage = (recipePage + 1) % pages; });
+  PX.textCentered(ctx, "ESC GOES BACK", x + w / 2, y + h - 66, 2, C_DIM);
+}
+
+/* ============================ TECH TREE ================================ */
+function drawTech() {
+  const PER = 4, pages = Math.ceil(ITEM_DEFS.length / PER);
+  if (techPage >= pages) techPage = 0;
+  const x = 26, y = 16, w = 460, h = 344;
+  panel(x, y, w, h, "TECH TREE");
+  const ix = x + 16, iw = w - 32;
+  for (let i = 0; i < PER; i++) {
+    const idx = techPage * PER + i;
+    if (idx >= ITEM_DEFS.length) break;
+    const d = ITEM_DEFS[idx];
+    const ry = y + 56 + i * 56;
+    const known = !!S.known[d.k], un = unlocked(d.k);
+    PX.px(ctx, ix, ry, iw, 48, "#1a1e23");
+    PX.px(ctx, ix, ry, 3, 48, known ? C_GOOD : (un ? C_ORG : "#3a3f47"));
+    chip(ix + 12, ry + 6, d.k);
+    PX.text(ctx, d.n, ix + 32, ry + 6, 2, known ? C_TEXT : (un ? C_ORG_L : "#5f6570"));
+    const tag = known ? "MADE x" + (S.made[d.k] | 0) : (un ? "READY" : "LOCKED");
+    PX.textRight(ctx, tag, ix + iw - 12, ry + 6, 2, known ? C_GOOD : (un ? C_ORG_L : C_DIM));
+    const src = d.m === "raw" ? "MINED WITH A DRILL" : (d.m === "furnace" ? "FURNACE:  " : "ASSEMBLER:  ") + recipeStr(d.k);
+    PX.text(ctx, fit(src, iw - 24, 2), ix + 12, ry + 28, 2, C_DIM);
+  }
+  const py2 = y + h - 44;
+  button("< PREV", ix, py2, 110, 30, () => { techPage = (techPage - 1 + pages) % pages; });
+  PX.textCentered(ctx, "PAGE " + (techPage + 1) + " / " + pages, x + w / 2, py2 + 8, 2, C_TEXT);
+  button("NEXT >", ix + iw - 110, py2, 110, 30, () => { techPage = (techPage + 1) % pages; });
+  let kn = 0;
+  for (const d of ITEM_DEFS) if (S.known[d.k]) kn++;
+  PX.textCentered(ctx, kn + " OF " + ITEM_DEFS.length + " ITEMS DISCOVERED", x + w / 2, y + h - 66, 2, C_ORG_L);
+}
+
+/* ============================ STATS / STOCK ============================ */
+function drawStats() {
+  const x = 26, y = 16, w = 460, h = 344;
+  panel(x, y, w, h, "FACTORY STATS");
+  const ix = x + 16, iw = w - 32;
+  let belts = 0, machines = 0, depotRate = 0, kn = 0;
+  for (const k in S.grid) {
+    const e = S.grid[k];
+    if (e.t === "belt") belts++; else machines++;
+    if (e.t === "depot") depotRate += e.ipm;
+  }
+  for (const d of ITEM_DEFS) if (S.known[d.k]) kn++;
+  const rows = [
+    ["ITEMS DELIVERED", String(S.totalDelivered)],
+    ["DEPOT INTAKE", depotRate + " PER MIN"],
+    ["MACHINES / BELTS", machines + "  /  " + belts],
+    ["ITEMS DISCOVERED", kn + " OF " + ITEM_DEFS.length],
+  ];
+  for (let i = 0; i < rows.length; i++) {
+    const ly = y + 52 + i * 22;
+    PX.text(ctx, rows[i][0], ix, ly, 2, C_DIM);
+    PX.text(ctx, rows[i][1], ix + 230, ly, 2, C_ORG_L);
+  }
+  PX.text(ctx, "YOUR STOCK", ix, y + 150, 2, C_ORG);
+
+  const stock = ITEM_DEFS.filter(d => (S.inv[d.k] | 0) > 0);
+  const PER = 10, pages = Math.max(1, Math.ceil(stock.length / PER));
+  if (statsPage >= pages) statsPage = 0;
+  if (!stock.length) PX.text(ctx, "NOTHING IN STOCK YET", ix, y + 180, 2, C_DIM);
+  for (let i = 0; i < PER; i++) {
+    const idx = statsPage * PER + i;
+    if (idx >= stock.length) break;
+    const d = stock[idx];
+    const col = i % 2, row = Math.floor(i / 2);
+    const cxp = ix + col * 222, cyp = y + 180 + row * 24;
+    chip(cxp, cyp, d.k);
+    PX.text(ctx, fit(d.n, 130, 2), cxp + 18, cyp, 2, C_TEXT);
+    PX.textRight(ctx, String(S.inv[d.k]), cxp + 206, cyp, 2, C_ORG_L);
+  }
+  const py2 = y + h - 44;
+  button("< PREV", ix, py2, 110, 30, () => { statsPage = (statsPage - 1 + pages) % pages; });
+  PX.textCentered(ctx, "PAGE " + (statsPage + 1) + " / " + pages, x + w / 2, py2 + 8, 2, C_TEXT);
+  button("NEXT >", ix + iw - 110, py2, 110, 30, () => { statsPage = (statsPage + 1) % pages; });
+}
+
+/* ============================ HELP ===================================== */
+const HELP_LINES = [
+  ["WASD / ARROWS", "WALK AROUND THE FACTORY"],
+  ["E", "BUILD MENU, OR INSPECT A TILE"],
+  ["SPACE", "PLACE HELD BUILDING / MINE ORE"],
+  ["R", "ROTATE A BUILDING OR THE GHOST"],
+  ["X", "DECONSTRUCT (FULL REFUND)"],
+  ["T  /  TAB", "TECH TREE  /  FACTORY STATS"],
+  ["MOUSE", "CLICK A TILE TO TARGET IT"],
+];
+function drawHelp() {
+  const x = 26, y = 16, w = 460, h = 344;
+  panel(x, y, w, h, "CONVEYOR  HELP");
+  const ix = x + 16;
+  for (let i = 0; i < HELP_LINES.length; i++) {
+    const ly = y + 54 + i * 22;
+    PX.text(ctx, HELP_LINES[i][0], ix, ly, 2, C_ORG_L);
+    PX.text(ctx, HELP_LINES[i][1], ix + 170, ly, 2, C_TEXT);
+  }
+  PX.text(ctx, "DRILL ORE, BELT IT INTO FURNACES AND", ix, y + 218, 2, C_DIM);
+  PX.text(ctx, "ASSEMBLERS, THEN DELIVER FINISHED ITEMS", ix, y + 240, 2, C_DIM);
+  PX.text(ctx, "TO A DEPOT TO UNLOCK NEW RECIPES.", ix, y + 262, 2, C_DIM);
+  const bw = (w - 32 - 16) / 2;
+  button("REPLAY TUTORIAL", ix, y + h - 48, bw, 32, () => {
+    S.tut = 0; S.seenTutorial = false; view = "world"; saveNow();
+    toast("TUTORIAL RESTARTED");
+  }, { accent: true });
+  button("CLOSE", ix + bw + 16, y + h - 48, bw, 32, () => { view = "world"; });
+}
+
+/* ============================ UPDATE =================================== */
+let playerFrame = 0, playerMoving = false, walkAnim = 0, moveSaveT = 0, wasMoving = false;
+
+function update(dt) {
+  anim += dt;
+  if (toastT > 0) toastT -= dt;
+
+  const blocked = view !== "world";
+  let vx = 0, vy = 0;
+  if (!blocked) {
+    if (keys["a"] || keys["ArrowLeft"]) vx -= 1;
+    if (keys["d"] || keys["ArrowRight"]) vx += 1;
+    if (keys["w"] || keys["ArrowUp"]) vy -= 1;
+    if (keys["s"] || keys["ArrowDown"]) vy += 1;
+  }
+  playerMoving = (vx !== 0 || vy !== 0);
+  if (playerMoving) {
+    mouseTile = null;                                  // keyboard takes over targeting
+    if (vx !== 0 && vy !== 0) { vx *= 0.7071; vy *= 0.7071; }
+    if (Math.abs(vx) > Math.abs(vy)) S.dir = vx > 0 ? 1 : 3;
+    else if (vy !== 0) S.dir = vy > 0 ? 2 : 0;
+    const SPD = 96;
+    const nx = S.px + vx * SPD * dt, ny = S.py + vy * SPD * dt;
+    if (canStand(nx, S.py)) S.px = nx;
+    if (canStand(S.px, ny)) S.py = ny;
+    walkAnim += dt * 8;
+    playerFrame = Math.floor(walkAnim) % 4;
+    if (playerFrame === 3) playerFrame = 1;
+    moveSaveT += dt;
+    if (moveSaveT >= 0.3) { moveSaveT = 0; markDirty(); }    // throttled, ~3/sec max
+  } else {
+    playerFrame = 1;
+    if (wasMoving) { saveNow(); moveSaveT = 0; }             // save the moment you stop
+  }
+  wasMoving = playerMoving;
+
+  const tk = Math.floor(S.px / TILE) + "," + Math.floor(S.py / TILE);
+  if (tk !== lastTileKey) {
+    if (lastTileKey) { walked++; saveNow(); }                // save on every tile change
+    lastTileKey = tk;
+  }
+
+  // hand mining (hold SPACE facing bare ore) — the anti-softlock fallback
+  const t = targetTile();
+  const holdSpace = !blocked && keys[" "];
+  if (holdSpace && !at(t.x, t.y) && oreAt(t.x, t.y) && inRange(t.x, t.y) &&
+      (S.held === "delete" || !canAfford(BUILD[S.held]) || S.held === "drill" && false)) {
+    mineProg += dt / MINE_T;
+    if (mineProg >= 1) {
+      mineProg = 0;
+      const o = oreAt(t.x, t.y);
+      addInv(o, 1); produced(o, 1);
+      toast("MINED 1 " + ITEM[o].n + " BY HAND");
+      saveNow();
+    }
+  } else if (holdSpace && !at(t.x, t.y) && oreAt(t.x, t.y) && inRange(t.x, t.y) && keys["Shift"]) {
+    mineProg += dt / MINE_T;
+    if (mineProg >= 1) { mineProg = 0; const o = oreAt(t.x, t.y); addInv(o, 1); produced(o, 1); saveNow(); }
+  } else mineProg = 0;
+
+  simulate(dt);
+  tutTick();
+
+  // camera follows the player, clamped to the world
+  camX = Math.max(0, Math.min(WT * TILE - W, S.px - W / 2));
+  camY = Math.max(-VIEW_Y, Math.min(HT * TILE - VIEW_Y - VIEW_H, S.py - VIEW_Y - VIEW_H / 2));
+
+  // coalesced flush for continuous churn (never per-frame)
+  sinceFlush += dt;
+  if (dirty && sinceFlush > 0.7) saveNow();
+}
+function canStand(nx, ny) {
+  for (const [ox, oy] of [[-7, -4], [7, -4], [-7, 8], [7, 8]]) {
+    if (isRock(Math.floor((nx + ox) / TILE), Math.floor((ny + oy) / TILE))) return false;
+  }
+  return true;
+}
+
+/* ============================ FRAME ==================================== */
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
+  lastTs = ts;
+  update(dt);
+
+  hots = [];
+  PX.setup(ctx);
+  PX.px(ctx, 0, 0, W, H, C_BG);
+  drawWorld();
+  drawHud();
+
+  if (view === "world") {
+    // clicking a tile targets it; clicking the targeted tile opens it
+    hot(0, VIEW_Y, W, VIEW_H, () => {
+      const tx = Math.floor((mx + camX) / TILE), ty = Math.floor((my + camY) / TILE);
+      if (tx < 0 || ty < 0 || tx >= WT || ty >= HT) return;
+      const cur = targetTile();
+      if (cur.x === tx && cur.y === ty) primary();
+      else if (inRange(tx, ty)) mouseTile = { x: tx, y: ty };
+      else toast("TOO FAR AWAY - WALK CLOSER");
+    });
+    drawTutorial();
+  } else if (view === "build") drawBuildMenu();
+  else if (view === "inspect") drawInspector();
+  else if (view === "recipe") drawRecipePicker();
+  else if (view === "tech") drawTech();
+  else if (view === "stats") drawStats();
+  else if (view === "help") drawHelp();
+
+  requestAnimationFrame(frame);
+}
+let lastTs = 0;
+requestAnimationFrame((t) => { lastTs = t; requestAnimationFrame(frame); });
+
+// One save at boot so a brand-new player already has a valid save file.
+saveNow();
+</script>
+</body>
+</html>

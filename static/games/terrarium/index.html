@@ -1,0 +1,1702 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terrarium</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Fixed internal resolution 512x384, scaled up 2x nearest-neighbour. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 1024px;
+    max-width: 100%;   /* responsive: shrinks with the iframe */
+    height: auto;      /* keeps the 4:3 intrinsic ratio */
+    background: #16211d;
+  }
+  .game-shell { padding: 8px; }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="512" height="384"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* ==========================================================================
+   TERRARIUM  —  a cosy creature-collecting & habitat-building game.
+
+   - Outdoor zones: STRICTLY TOP-DOWN, 32px square tile grid, scrolling camera.
+   - Terrarium: FLAT SIDE-ON cross-section, also on a 32px grid.
+   - Everything is flat solid-colour pixel art. No gradients, no shadows.
+   - No fail state, no score, no timers, nothing advances while the tab is shut.
+   - Every state change is persisted through GG.save (throttled while moving).
+   ========================================================================== */
+
+/* ------------------------------------------------------------------ setup */
+const SLUG = "terrarium";
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d", { alpha: false });
+const W = cv.width, H = cv.height;      // 512 x 384 internal resolution
+const TS = 32;                          // tile size, both views
+PX.setup(ctx);
+ctx.imageSmoothingEnabled = false;
+
+/* --------------------------------------------------------------- palette */
+/* ~21 core colours (mossy greens + soft blues) plus 3 warm accents and one
+   alarm tone. Everything in the game is drawn from these constants.        */
+const INK   = "#0e1512", DEEP  = "#1b2a2a",
+      MOSS1 = "#2f4a34", MOSS2 = "#3e6142", MOSS3 = "#557f52",
+      MOSS4 = "#6f9c62", MOSS5 = "#8fbb77", LEAF  = "#a9d18a",
+      PALE  = "#d6e8bf",
+      BLU1  = "#1d3352", BLU2  = "#2f5478", BLU3  = "#4a7fa5",
+      BLU4  = "#6fa8c6", BLU5  = "#a3cfe0",
+      SOIL1 = "#3b2c22", SOIL2 = "#57402f", SOIL3 = "#75593f",
+      ST1   = "#4c565c", ST2   = "#6e7a80", ST3   = "#98a4a8",
+      WHT   = "#eef6f0";
+const WARM1 = "#c98f4a", WARM2 = "#e0b45c", WARM3 = "#f2d896";
+const ALARM = "#d4694a";
+
+/* UI shades (derived from the same family, reused everywhere) */
+const PANEL = DEEP, PANEL2 = "#243836", BORDER = MOSS1;
+const DIS_BG = "#1a211e", DIS_FG = "#4a544f", SHADE = "#0b1210";
+
+/* ------------------------------------------------------------ tiny utils */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp  = (a, b, t) => a + (b - a) * t;
+
+/* Deterministic 32-bit integer hash -> 0..1.
+   Uses Math.imul throughout: plain `*` on 32-bit values overflows past 2^53
+   and silently zeroes the low bits, which would make this return a constant. */
+function hsh(x, y, s) {
+  let n = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(s | 0, 1274126177);
+  n = Math.imul(n ^ (n >>> 15), 2246822519);
+  n = Math.imul(n ^ (n >>> 13), 3266489917);
+  n ^= n >>> 16;
+  return (n >>> 0) / 4294967296;
+}
+/* seeded rng for spawning (not persisted; only used for fresh placements) */
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
+
+function wrapPx(str, maxPx, s) {
+  const words = String(str).toUpperCase().split(" ");
+  const out = []; let cur = "";
+  for (const w of words) {
+    const t = cur ? cur + " " + w : w;
+    if (PX.measure(t, s) <= maxPx) cur = t;
+    else { if (cur) out.push(cur); cur = w; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* ==========================================================================
+   SPECIES DATA  —  45 creatures across 4 zones
+   ========================================================================== */
+const RAR_NAME = ["COMMON", "UNCOMMON", "RARE", "PRIZED"];
+const MATS = ["soil", "plant", "water", "rock"];
+const MAT_NAME = { soil: "SOIL", plant: "PLANT", water: "WATER", rock: "ROCK" };
+
+let _id = 0;
+function SP(name, zone, rar, shape, c1, c2, c3, beh, note, so, pl, wa, ro) {
+  return { id: _id++, name, zone, rar, shape, c: [c1, c2, c3], beh, note,
+           pref: { soil: so, plant: pl, water: wa, rock: ro } };
+}
+
+const SPECIES = [
+  /* ---- MEADOW (12) ---- */
+  SP("GRASS BEETLE",  "meadow", 0, "beetle", MOSS4, LEAF,  MOSS1, "idle",  "A round beetle that clicks softly in the grass.", 4,4,0,1),
+  SP("MEADOW HOPPER", "meadow", 0, "hop",    MOSS5, MOSS3, DEEP,  "hop",   "Springs a full body length when startled.",       3,6,0,0),
+  SP("DAY MOTH",      "meadow", 0, "moth",   PALE,  LEAF,  MOSS3, "drift", "Pale wings that never seem to rest.",             1,6,1,0),
+  SP("DEW SNAIL",     "meadow", 0, "snail",  BLU5,  BLU4,  BLU2,  "crawl", "Carries a bead of morning dew on its shell.",     5,3,3,1),
+  SP("CLOVER BUG",    "meadow", 0, "bug",    LEAF,  WHT,   MOSS1, "idle",  "Hides under three leaf clover, never four.",      3,5,0,1),
+  SP("SUN BEETLE",    "meadow", 1, "beetle", WARM2, WARM3, SOIL3, "idle",  "Warms itself on flat stones at midday.",          4,2,0,5),
+  SP("SILK SPIDER",   "meadow", 1, "spider", PALE,  MOSS5, DEEP,  "flee",  "Spins a hammock between two stems.",              2,6,0,2),
+  SP("AMBER MOTH",    "meadow", 1, "moth",   WARM2, WARM1, SOIL3, "drift", "Dust from its wings smells like honey.",          2,6,1,0),
+  SP("MEADOW PIPIT",  "meadow", 2, "bird",   MOSS5, PALE,  SOIL1, "flee",  "Runs rather than flies. Very hard to approach.",  4,5,2,1),
+  SP("JADE SCARAB",   "meadow", 2, "beetle", MOSS2, MOSS5, INK,   "idle",  "A shell polished like river jade.",               5,3,1,4),
+  SP("GOLD CRICKET",  "meadow", 3, "hop",    WARM3, WARM2, SOIL3, "hop",   "Its song is said to be worth waiting for.",       3,6,1,2),
+  SP("LUNA MOTH",     "meadow", 3, "moth",   BLU5,  PALE,  MOSS3, "drift", "Appears only where the air is very still.",       2,7,2,0),
+
+  /* ---- POND (11) ---- */
+  SP("POND SKATER",   "pond", 0, "bug",    MOSS3, BLU5,  DEEP,  "drift", "Stands on the surface without breaking it.",     1,2,7,0),
+  SP("TADPOLE",       "pond", 0, "fish",   ST1,   ST2,   INK,   "idle",  "Will be something else entirely one day.",       2,2,7,0),
+  SP("REED SNAIL",    "pond", 0, "snail",  SOIL3, WARM1, SOIL1, "crawl", "Climbs the reeds to escape the wet.",            4,5,4,0),
+  SP("MARSH FROG",    "pond", 0, "frog",   MOSS4, MOSS2, INK,   "hop",   "Sits so still it looks like a wet stone.",       3,4,5,2),
+  SP("WATER BEETLE",  "pond", 0, "beetle", BLU2,  BLU3,  INK,   "idle",  "Carries a silver bubble beneath its shell.",     2,3,6,1),
+  SP("BLUE DAMSEL",   "pond", 1, "bug",    BLU3,  BLU5,  BLU1,  "drift", "Hovers, then vanishes sideways.",                1,5,5,0),
+  SP("MUD CRAB",      "pond", 1, "crab",   SOIL3, ST3,   SOIL1, "flee",  "Backs into the mud when a shadow passes.",       6,1,5,3),
+  SP("RIPPLE MINNOW", "pond", 1, "fish",   BLU5,  WHT,   BLU2,  "flee",  "Moves as one with the rest of its shoal.",       1,3,8,1),
+  SP("LILY HOPPER",   "pond", 2, "hop",    MOSS5, PALE,  MOSS1, "hop",   "Leaps pad to pad and never gets wet.",           2,6,6,0),
+  SP("GLASS WING",    "pond", 2, "moth",   WHT,   BLU5,  BLU4,  "drift", "Wings so clear you see the reeds through them.", 1,6,4,0),
+  SP("SILVER CARP",   "pond", 3, "fish",   ST3,   WHT,   BLU2,  "flee",  "An old fish that has seen a great many nets.",   2,4,9,2),
+
+  /* ---- FOREST (11) ---- */
+  SP("MOSS BEETLE",   "forest", 0, "beetle", MOSS2, MOSS4, DEEP,  "idle",  "Green enough to lose against a fallen log.",    6,5,1,2),
+  SP("LEAF HOPPER",   "forest", 0, "hop",    MOSS4, LEAF,  MOSS1, "hop",   "Flicks away the instant a twig snaps.",         3,7,1,0),
+  SP("WOODLOUSE",     "forest", 0, "worm",   ST2,   ST3,   ST1,   "crawl", "Rolls itself into a perfect grey bead.",        6,3,2,3),
+  SP("FERN SNAIL",    "forest", 0, "snail",  MOSS3, MOSS5, MOSS1, "crawl", "Grazes the undersides of fern leaves.",         5,6,3,1),
+  SP("BARK SPIDER",   "forest", 0, "spider", SOIL3, SOIL1, INK,   "flee",  "You will see the web long before the spider.",  3,4,0,3),
+  SP("TOADSTOOL BUG", "forest", 1, "bug",    WARM1, WHT,   SOIL3, "idle",  "Lives its whole life on one mushroom cap.",     6,4,2,1),
+  SP("PINE WORM",     "forest", 1, "worm",   MOSS3, SOIL3, MOSS1, "crawl", "Smells strongly of resin when handled.",        7,4,2,1),
+  SP("DUSK MOTH",     "forest", 1, "moth",   ST2,   ST3,   SOIL1, "drift", "Grey as the hour it likes to fly in.",          3,6,1,2),
+  SP("VELVET WORM",   "forest", 2, "worm",   BLU2,  BLU3,  BLU1,  "crawl", "Older than the forest it walks through.",       7,5,3,2),
+  SP("HOLLOW FROG",   "forest", 2, "frog",   SOIL3, WARM1, SOIL1, "flee",  "Calls from deep inside a rotten stump.",        5,5,4,2),
+  SP("EMPEROR MOTH",  "forest", 3, "moth",   WARM1, WARM3, SOIL3, "drift", "Four eyespots that are not eyes at all.",       3,8,2,1),
+
+  /* ---- CAVE (11) ---- */
+  SP("STONE BEETLE",  "cave", 0, "beetle",  ST2,  ST3,  ST1,   "idle",  "Just gravel, until the gravel moves.",           3,0,1,7),
+  SP("DRIP SNAIL",    "cave", 0, "snail",   ST3,  BLU5, ST1,   "crawl", "Follows the wet streak down the wall.",          3,1,5,6),
+  SP("PALE CRICKET",  "cave", 0, "hop",     PALE, ST3,  ST1,   "hop",   "Long feelers instead of long sight.",            4,2,2,6),
+  SP("BLIND FISH",    "cave", 0, "fish",    WHT,  BLU5, ST2,   "idle",  "No eyes at all, and no need of them.",           1,1,9,3),
+  SP("CAVE SPIDER",   "cave", 0, "spider",  ST1,  ST2,  INK,   "flee",  "Waits upside down for something to fall.",       3,1,1,7),
+  SP("GLOW WORM",     "cave", 1, "glow",    LEAF, PALE, MOSS3, "idle",  "A soft green light on a damp ceiling.",          5,3,4,5),
+  SP("CRYSTAL MITE",  "cave", 1, "crystal", BLU5, WHT,  BLU3,  "idle",  "Grows one new facet for every year it lives.",   2,0,3,8),
+  SP("SILT CRAB",     "cave", 1, "crab",    ST2,  PALE, ST1,   "flee",  "Sifts the cave floor for anything at all.",      6,1,5,5),
+  SP("LANTERN BUG",   "cave", 2, "glow",    BLU4, BLU5, BLU2,  "drift", "Drifts through the dark like a slow spark.",     2,3,5,5),
+  SP("ECHO MOTH",     "cave", 2, "moth",    ST1,  BLU5, DEEP,  "drift", "Navigates by sound in total darkness.",          3,4,2,6),
+  SP("GEODE BEETLE",  "cave", 3, "crystal", MOSS3, BLU5, MOSS1, "idle", "Cracked open it is hollow, and very bright.",    3,2,3,9),
+];
+
+const BY_ZONE = { meadow: [], pond: [], forest: [], cave: [] };
+for (const s of SPECIES) BY_ZONE[s.zone].push(s);
+
+/* ==========================================================================
+   ZONES
+   ========================================================================== */
+/* sp = spawn tile. Chosen so the scrolling camera lands the player dead
+   centre on screen (world centre, or the pond's west shore).              */
+const ZONES = {
+  meadow: { key: "meadow", name: "MEADOW",       short: "MEADOW", seed: 1337, w: 24, h: 18, need: 0,  sp: [12, 9] },
+  pond:   { key: "pond",   name: "POND EDGE",    short: "POND",   seed: 2024, w: 24, h: 18, need: 3,  sp: [4, 9]  },
+  forest: { key: "forest", name: "FOREST FLOOR", short: "FOREST", seed:  777, w: 24, h: 18, need: 8,  sp: [12, 9] },
+  cave:   { key: "cave",   name: "CAVE MOUTH",   short: "CAVE",   seed:  404, w: 24, h: 18, need: 16, sp: [12, 9] },
+};
+const ZONE_KEYS = ["meadow", "pond", "forest", "cave"];
+const MOBS_PER_ZONE = 6;
+
+/* Tile codes: 0 ground, 1 ground variant, 2 tall detail (walkable),
+   3 blocked A, 4 blocked B */
+const MAPS = {};   // generated on demand, deterministic — never saved
+
+function genMap(zk) {
+  if (MAPS[zk]) return MAPS[zk];
+  const Z = ZONES[zk], w = Z.w, h = Z.h, seed = Z.seed;
+  const t = new Uint8Array(w * h);
+  /* Mostly plain ground. `dense` is the chance a tile carries a solid prop,
+     biased by a coarse 4x4 region value so props clump instead of speckling.
+     Tiles 0/1 are plain ground variants, 2 is walkable ground detail
+     (tall grass / reeds / ferns / puddles), 3 and 4 are the solid props. */
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v;
+    const r = hsh(x, y, seed), c = hsh(x >> 2, y >> 2, seed + 17);
+    const dense = c > 0.72 ? 0.30 : c < 0.25 ? 0.03 : 0.10;
+    if (r < dense) v = r < dense * 0.55 ? 3 : 4;
+    else if (r < dense + 0.16) v = 2;
+    else if (r < dense + 0.42) v = 1;
+    else v = 0;
+    t[y * w + x] = v;
+  }
+  // Pond: stamp a blobby water body in the middle (water = blocked tile 3).
+  if (zk === "pond") {
+    const cxp = w / 2, cyp = h / 2;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const dx = (x - cxp) / 6.2, dy = (y - cyp) / 4.4;
+      const d = Math.sqrt(dx * dx + dy * dy) + (hsh(x, y, seed + 3) - 0.5) * 0.22;
+      if (d < 1) t[y * w + x] = hsh(x, y, seed + 9) < 0.1 ? 4 : 3;
+    }
+  }
+  // Solid border wall all the way round, plus a guaranteed walkable ring
+  // one tile inside it (this alone keeps every zone connected).
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const edge = (x === 0 || y === 0 || x === w - 1 || y === h - 1);
+    const ring = (x === 1 || y === 1 || x === w - 2 || y === h - 2);
+    if (edge) t[y * w + x] = 3;
+    else if (ring && t[y * w + x] >= 3) t[y * w + x] = hsh(x, y, seed + 5) < 0.4 ? 2 : 1;
+  }
+  // Clear a small glade around the spawn tile so the player always starts
+  // standing on open ground with room to move.
+  const sx = Z.sp[0], sy = Z.sp[1];
+  for (let y = sy - 1; y <= sy + 1; y++) for (let x = sx - 1; x <= sx + 1; x++) {
+    if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+    if (t[y * w + x] >= 3) t[y * w + x] = hsh(x, y, seed + 41) < 0.3 ? 2 : 0;
+  }
+  // Guarantee the glade connects to the always-walkable inner ring (and so
+  // to every other reachable tile) by clearing props along two short lines.
+  for (let x = 1; x <= sx; x++) if (t[sy * w + x] >= 3) t[sy * w + x] = 0;
+  for (let y = 1; y <= sy; y++) if (t[y * w + sx] >= 3) t[y * w + sx] = 0;
+
+  // Reachability flood fill from the player's spawn tile.
+  const reach = new Uint8Array(w * h);
+  const stack = [sy * w + sx];
+  reach[sy * w + sx] = 1;
+  while (stack.length) {
+    const i = stack.pop(), x = i % w, y = (i / w) | 0;
+    const nb = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+    for (const [nx, ny] of nb) {
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const j = ny * w + nx;
+      if (reach[j] || t[j] >= 3) continue;
+      reach[j] = 1; stack.push(j);
+    }
+  }
+  const open = [];
+  for (let i = 0; i < reach.length; i++) if (reach[i]) open.push(i);
+  MAPS[zk] = { w, h, t, reach, open, spawn: { x: sx * TS + TS / 2, y: sy * TS + TS - 4 } };
+  return MAPS[zk];
+}
+
+function blockedAt(map, wx, wy) {
+  const x = Math.floor(wx / TS), y = Math.floor(wy / TS);
+  if (x < 0 || y < 0 || x >= map.w || y >= map.h) return true;
+  return map.t[y * map.w + x] >= 3;
+}
+
+/* ==========================================================================
+   STATE + PERSISTENCE
+   ========================================================================== */
+const TW = 12, TH = 7;                       // terrarium grid (side-on)
+const TANK_SLOTS = 6;
+const TANK_COUNT = 4;                        // 3 habitat tanks + 1 free tank
+const FREE_TANK = 3;
+
+function freshTank() { return { g: new Array(TW * TH).fill(0), res: [] }; }
+
+function freshState() {
+  return {
+    v: 1,
+    screen: "zone",
+    zone: "meadow",
+    dir: "down",
+    pos: {},              // zone -> {x,y} player position (persisted)
+    mobs: {},             // zone -> [creature instances] (persisted exactly)
+    caught: {},           // species id -> times caught
+    tanks: [freshTank(), freshTank(), freshTank(), freshTank()],
+    tank: 0,
+    tool: "soil",
+    logPage: 0,
+    petPage: 0,
+    petSel: -1,
+    tut: { on: true, step: 0, done: false },
+    seenTutorial: false,
+  };
+}
+
+function merge(base, over) {
+  if (over === null || typeof over !== "object" || Array.isArray(over))
+    return over === undefined ? base : over;
+  const out = Array.isArray(base) ? base.slice() : Object.assign({}, base);
+  for (const k in over) {
+    if (over[k] && typeof over[k] === "object" && !Array.isArray(over[k]) &&
+        base && typeof base[k] === "object" && !Array.isArray(base[k]))
+      out[k] = merge(base[k], over[k]);
+    else out[k] = over[k];
+  }
+  return out;
+}
+
+let S = merge(freshState(), GG.load(SLUG, null) || {});
+
+/* ---- validate / repair anything a stale save could have broken ---------- */
+(function repair() {
+  if (!S.caught || typeof S.caught !== "object") S.caught = {};
+  if (!S.tanks || !Array.isArray(S.tanks)) S.tanks = [];
+  while (S.tanks.length < TANK_COUNT) S.tanks.push(freshTank());
+  S.tanks.length = TANK_COUNT;
+  for (const t of S.tanks) {
+    if (!Array.isArray(t.g) || t.g.length !== TW * TH) t.g = new Array(TW * TH).fill(0);
+    for (let i = 0; i < t.g.length; i++) t.g[i] = clamp(t.g[i] | 0, 0, 4);
+    if (!Array.isArray(t.res)) t.res = [];
+    t.res = t.res.filter(id => Number.isInteger(id) && id >= 0 && id < SPECIES.length)
+                 .slice(0, TANK_SLOTS);
+  }
+  // a species may live in only one tank
+  const seen = new Set();
+  for (let i = 0; i < TANK_COUNT; i++) {
+    if (i === FREE_TANK) { S.tanks[i].res = []; continue; }
+    S.tanks[i].res = S.tanks[i].res.filter(id => {
+      if (seen.has(id) || !S.caught[id]) return false;
+      seen.add(id); return true;
+    });
+  }
+  if (!ZONES[S.zone]) S.zone = "meadow";
+  S.tank = clamp(S.tank | 0, 0, TANK_COUNT - 1);
+  if (!["soil", "plant", "water", "rock", "erase"].includes(S.tool)) S.tool = "soil";
+  if (!["zone", "terr", "pets", "log", "zones", "help"].includes(S.screen)) S.screen = "zone";
+  if (!S.pos || typeof S.pos !== "object") S.pos = {};
+  if (!S.mobs || typeof S.mobs !== "object") S.mobs = {};
+  if (!S.tut || typeof S.tut !== "object") S.tut = { on: true, step: 0, done: false };
+  S.tut.step = clamp(S.tut.step | 0, 0, 99);
+})();
+
+/* ---- saving: throttled, never per-frame -------------------------------- */
+let saveDirty = false, lastSave = 0;
+function markDirty() { saveDirty = true; }
+function saveNow() {
+  GG.save(SLUG, S);
+  saveDirty = false;
+  lastSave = performance.now();
+}
+function tickSave(now, moving) {
+  if (!saveDirty) return;
+  if (now - lastSave >= (moving ? 300 : 1200)) saveNow();
+}
+window.addEventListener("beforeunload", () => { if (saveDirty) saveNow(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden" && saveDirty) saveNow();
+});
+
+/* ==========================================================================
+   DERIVED HELPERS
+   ========================================================================== */
+function caughtCount() { let n = 0; for (const k in S.caught) if (S.caught[k] > 0) n++; return n; }
+function isCaught(id) { return (S.caught[id] | 0) > 0; }
+function tankCounts(t) {
+  const c = { soil: 0, plant: 0, water: 0, rock: 0 };
+  for (const v of t.g) { if (v === 1) c.soil++; else if (v === 2) c.plant++; else if (v === 3) c.water++; else if (v === 4) c.rock++; }
+  return c;
+}
+/* happiness 0..1 for a species living in tank t */
+function happiness(spec, t) {
+  const c = tankCounts(t);
+  let score = 0, total = 0;
+  for (const m of MATS) {
+    const want = spec.pref[m] | 0;
+    if (want > 0) { total += 1; score += Math.min(1, c[m] / want); }
+    else { total += 0.4; score += 0.4 * Math.max(0, 1 - c[m] / 8); }
+  }
+  return total ? clamp(score / total, 0, 1) : 0;
+}
+/* total attraction across the scored tanks -> gates rarer outdoor spawns */
+function attraction() {
+  let a = 0;
+  for (let i = 0; i < TANK_COUNT; i++) {
+    if (i === FREE_TANK) continue;
+    for (const id of S.tanks[i].res) a += happiness(SPECIES[id], S.tanks[i]);
+  }
+  return a;
+}
+function maxRarity() {
+  const a = attraction();
+  return a >= 9 ? 3 : a >= 5 ? 2 : a >= 2 ? 1 : 0;
+}
+function housedIn(id) {
+  for (let i = 0; i < TANK_COUNT; i++) if (S.tanks[i].res.indexOf(id) >= 0) return i;
+  return -1;
+}
+function zoneUnlocked(zk) { return caughtCount() >= ZONES[zk].need; }
+function tankUnlocked(i) {
+  if (i === FREE_TANK || i === 0) return true;
+  return caughtCount() >= (i === 1 ? 8 : 20);
+}
+function tankLabel(i) { return i === FREE_TANK ? "FREE TANK" : "TANK " + (i + 1); }
+
+/* ==========================================================================
+   CREATURE INSTANCES (outdoor)
+   ========================================================================== */
+const RARITY_W = [60, 26, 11, 4];
+
+function rollSpecies(zk, avoid) {
+  const cap = maxRarity();
+  const pool = BY_ZONE[zk].filter(s => s.rar <= cap);
+  if (!pool.length) return BY_ZONE[zk][0];
+  for (let tries = 0; tries < 10; tries++) {
+    let total = 0;
+    for (const s of pool) total += RARITY_W[s.rar];
+    let r = Math.random() * total, chosen = pool[0];
+    for (const s of pool) { r -= RARITY_W[s.rar]; if (r <= 0) { chosen = s; break; } }
+    if (!avoid || avoid.indexOf(chosen.id) < 0) return chosen;
+  }
+  return pool[(Math.random() * pool.length) | 0];
+}
+
+function openSpot(map, awayFrom, minDist) {
+  for (let i = 0; i < 80; i++) {
+    const idx = map.open[(Math.random() * map.open.length) | 0];
+    const x = (idx % map.w) * TS + TS / 2, y = ((idx / map.w) | 0) * TS + TS / 2;
+    if (!awayFrom) return { x, y };
+    const dx = x - awayFrom.x, dy = y - awayFrom.y;
+    if (dx * dx + dy * dy > minDist * minDist) return { x, y };
+  }
+  const idx = map.open[(Math.random() * map.open.length) | 0];
+  return { x: (idx % map.w) * TS + TS / 2, y: ((idx / map.w) | 0) * TS + TS / 2 };
+}
+
+function newMob(zk, map, awayFrom) {
+  const present = (S.mobs[zk] || []).map(m => m.s);
+  const spec = rollSpecies(zk, present);
+  const p = openSpot(map, awayFrom, 190);
+  return { s: spec.id, x: p.x, y: p.y, hx: p.x, hy: p.y,
+           tx: p.x, ty: p.y, al: 0, st: "wander", t: rnd(0.4, 2.0), a: 0 };
+}
+
+function ensureZone(zk) {
+  const map = genMap(zk);
+  if (!S.pos[zk]) S.pos[zk] = { x: map.spawn.x, y: map.spawn.y };
+  const p = S.pos[zk];
+  if (typeof p.x !== "number" || typeof p.y !== "number" ||
+      blockedAt(map, p.x, p.y)) { p.x = map.spawn.x; p.y = map.spawn.y; }
+  if (!Array.isArray(S.mobs[zk])) S.mobs[zk] = [];
+  // drop corrupt / wrong-zone entries
+  S.mobs[zk] = S.mobs[zk].filter(m =>
+    m && Number.isInteger(m.s) && SPECIES[m.s] && SPECIES[m.s].zone === zk &&
+    typeof m.x === "number" && typeof m.y === "number");
+  for (const m of S.mobs[zk]) {
+    m.al = clamp(+m.al || 0, 0, 1);
+    if (m.st !== "flee") m.st = "wander";
+    if (typeof m.tx !== "number") { m.tx = m.x; m.ty = m.y; }
+    if (typeof m.t !== "number") m.t = 1;
+    if (typeof m.a !== "number") m.a = 0;
+  }
+  while (S.mobs[zk].length < MOBS_PER_ZONE) S.mobs[zk].push(newMob(zk, map, p));
+  S.mobs[zk].length = Math.min(S.mobs[zk].length, MOBS_PER_ZONE);
+  return map;
+}
+
+/* ==========================================================================
+   INPUT
+   ========================================================================== */
+const keys = Object.create(null);
+let mouse = { x: 0, y: 0, down: false };
+let ui = [];                     // immediate-mode hit rects rebuilt each draw
+
+function mpos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+
+const NAV_KEYS = ["arrowup", "arrowdown", "arrowleft", "arrowright", " "];
+window.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (NAV_KEYS.includes(k)) e.preventDefault();
+  if (!keys[k]) onKeyPress(k);
+  keys[k] = true;
+});
+window.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+cv.addEventListener("mousemove", e => { const p = mpos(e); mouse.x = p.x; mouse.y = p.y; if (mouse.down) paintDrag(); });
+cv.addEventListener("mousedown", e => {
+  const p = mpos(e); mouse.x = p.x; mouse.y = p.y;
+  if (e.button === 2) { onRightClick(); return; }
+  mouse.down = true;
+  onClick();
+});
+window.addEventListener("mouseup", () => {
+  if (mouse.down && saveDirty) saveNow();
+  mouse.down = false;
+});
+cv.addEventListener("contextmenu", e => e.preventDefault());
+
+function hit(r) { return mouse.x >= r.x && mouse.x < r.x + r.w && mouse.y >= r.y && mouse.y < r.y + r.h; }
+
+function onClick() {
+  for (let i = ui.length - 1; i >= 0; i--) {
+    const r = ui[i];
+    if (r.on !== false && hit(r)) { doAction(r.act); return; }
+  }
+  if (S.screen === "terr") paintDrag();
+}
+function onRightClick() {
+  if (S.screen !== "terr") return;
+  const c = tankCell(mouse.x, mouse.y);
+  if (!c) return;
+  const t = S.tanks[S.tank];
+  if (t.g[c.i] !== 0) { t.g[c.i] = 0; onTankEdit(); }
+}
+
+/* ==========================================================================
+   ACTIONS
+   ========================================================================== */
+let toast = null;               // {t, id, isNew} — transient, never saved
+
+function setScreen(s) {
+  S.screen = s;
+  if (s === "terr") rebuildTankMobs();
+  saveNow();
+}
+
+function doAction(a) {
+  if (!a) return;
+  if (a === "help")      { setScreen("help"); return; }
+  if (a === "log")       { setScreen("log"); return; }
+  if (a === "zones")     { setScreen("zones"); return; }
+  if (a === "terr")      { setScreen("terr"); return; }
+  if (a === "pets")      { setScreen("pets"); return; }
+  if (a === "back")      { setScreen("zone"); return; }
+  if (a === "backterr")  { setScreen("terr"); return; }
+  if (a === "logclose")  { logDetail = -1; saveNow(); return; }
+  if (a === "logprev")   { S.logPage = Math.max(0, S.logPage - 1); saveNow(); return; }
+  if (a === "lognext")   { S.logPage = Math.min(logPages() - 1, S.logPage + 1); saveNow(); return; }
+  if (a === "petprev")   { S.petPage = Math.max(0, S.petPage - 1); saveNow(); return; }
+  if (a === "petnext")   { S.petPage = Math.min(petPages() - 1, S.petPage + 1); saveNow(); return; }
+  if (a === "tutskip")   { S.tut.on = false; S.tut.done = true; S.seenTutorial = true; saveNow(); return; }
+  if (a === "tutdone")   { S.tut.on = false; S.tut.done = true; S.seenTutorial = true; saveNow(); return; }
+  if (a === "tutreplay") { S.tut = { on: true, step: 0, done: false }; setScreen("zone"); return; }
+  if (a === "movepet")   { togglePet(); return; }
+  if (a.startsWith("tool:")) { S.tool = a.slice(5); saveNow(); return; }
+  if (a.startsWith("tab:")) {
+    const i = +a.slice(4);
+    if (tankUnlocked(i)) { S.tank = i; S.petSel = -1; rebuildTankMobs(); saveNow(); }
+    return;
+  }
+  if (a.startsWith("logsel:")) { logDetail = +a.slice(7); saveNow(); return; }
+  if (a.startsWith("petsel:")) { S.petSel = +a.slice(7); saveNow(); return; }
+  if (a.startsWith("go:")) {
+    const zk = a.slice(3);
+    if (!zoneUnlocked(zk)) return;
+    S.zone = zk; ensureZone(zk); setScreen("zone");
+    return;
+  }
+}
+
+function togglePet() {
+  const id = S.petSel;
+  if (id < 0 || !isCaught(id)) return;
+  if (S.tank === FREE_TANK) return;
+  const t = S.tanks[S.tank];
+  const at = housedIn(id);
+  if (at === S.tank) { t.res = t.res.filter(x => x !== id); }
+  else {
+    if (t.res.length >= TANK_SLOTS) return;
+    if (at >= 0) S.tanks[at].res = S.tanks[at].res.filter(x => x !== id);
+    t.res.push(id);
+  }
+  rebuildTankMobs();
+  saveNow();
+}
+
+function onKeyPress(k) {
+  if (k === "h" || k === "?" || k === "/") { setScreen(S.screen === "help" ? "zone" : "help"); return; }
+  if (S.screen === "help")  { if (k === "escape" || k === "enter") setScreen("zone"); return; }
+  if (S.screen === "log")   { if (logDetail >= 0 && (k === "escape" || k === "enter")) { logDetail = -1; saveNow(); return; }
+                              if (k === "escape" || k === "l") setScreen("zone");
+                              if (k === "a" || k === "arrowleft") doAction("logprev");
+                              if (k === "d" || k === "arrowright") doAction("lognext");
+                              return; }
+  if (S.screen === "zones") { if (k === "escape" || k === "m") setScreen("zone"); return; }
+  if (S.screen === "pets")  { if (k === "escape") setScreen("terr"); return; }
+  if (S.screen === "terr") {
+    if (k === "escape" || k === "t") setScreen("zone");
+    if (k === "1") doAction("tool:soil");
+    if (k === "2") doAction("tool:plant");
+    if (k === "3") doAction("tool:water");
+    if (k === "4") doAction("tool:rock");
+    if (k === "5") doAction("tool:erase");
+    if (k === "p") setScreen("pets");
+    if (k === "enter" && tutStep() && tutStep().panel) doAction("tutdone");
+    return;
+  }
+  // outdoor
+  if (k === "e") tryCatch();
+  if (k === "t") setScreen("terr");
+  if (k === "l") setScreen("log");
+  if (k === "m") setScreen("zones");
+  if (k === "k") doAction("tutskip");
+  if (k === "enter" && tutStep() && tutStep().panel) doAction("tutdone");
+}
+
+/* ==========================================================================
+   TUTORIAL — short prompts attached to real first actions
+   ========================================================================== */
+const TUT = [
+  { where: "zone", lines: ["WALK AROUND WITH WASD", "OR THE ARROW KEYS."] },
+  { where: "zone", lines: ["FIND A SMALL CREATURE", "AND HEAD TOWARDS IT."] },
+  { where: "zone", lines: ["HOLD SHIFT TO CREEP.", "WATCH ITS ALARM BAR."] },
+  { where: "zone", lines: ["GET CLOSE, THEN PRESS E", "TO NET IT WITH YOUR NET."] },
+  { where: "zone", lines: ["LOVELY. PRESS T TO OPEN", "YOUR TERRARIUM TANK."] },
+  { where: "terr", one: "PICK SOIL, THEN CLICK IN THE TANK." },
+  { where: "terr", one: "NOW ADD A FEW PLANTS." },
+  { where: "terr", one: "OPEN PETS AND MOVE A CREATURE IN." },
+  { where: "any",  panel: true,
+    title: "ALL SET!",
+    body: ["HAPPY CREATURES IN YOUR TANKS",
+           "DRAW RARER ONES INTO THE ZONES.",
+           "",
+           "L OPENS THE CREATURE LOG, M THE",
+           "ZONE MAP. H BRINGS BACK HELP."] },
+];
+function tutStep() {
+  if (!S.tut.on || S.tut.done) return null;
+  return TUT[S.tut.step] || null;
+}
+function tutAdvance(n) {
+  if (!S.tut.on || S.tut.done) return;
+  if (S.tut.step !== n) return;
+  S.tut.step++;
+  if (S.tut.step >= TUT.length) { S.tut.on = false; S.tut.done = true; }
+  S.seenTutorial = true;
+  saveNow();
+}
+
+/* ==========================================================================
+   OUTDOOR SIMULATION
+   ========================================================================== */
+let cam = { x: 0, y: 0 };
+let walkAnim = 0, swing = 0, lastTile = "";
+let tutWalk = 0, wasMoving = false;
+
+function moveTo(map, p, nx, ny) {
+  // axis-separated collision against blocked tiles
+  const half = 6, top = 9;
+  let x = p.x, y = p.y;
+  const solid = (ax, ay) => blockedAt(map, ax, ay);
+  // X
+  const testX = nx;
+  if (!solid(testX - half, y - top) && !solid(testX + half - 1, y - top) &&
+      !solid(testX - half, y - 1)   && !solid(testX + half - 1, y - 1)) x = testX;
+  // Y
+  const testY = ny;
+  if (!solid(x - half, testY - top) && !solid(x + half - 1, testY - top) &&
+      !solid(x - half, testY - 1)   && !solid(x + half - 1, testY - 1)) y = testY;
+  p.x = clamp(x, TS, map.w * TS - TS);
+  p.y = clamp(y, TS + 10, map.h * TS - TS);
+}
+
+function nearestMob(zk, maxD) {
+  const p = S.pos[zk]; let best = null, bd = maxD * maxD;
+  for (const m of S.mobs[zk]) {
+    const dx = m.x - p.x, dy = m.y - p.y, d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
+
+function tryCatch() {
+  const zk = S.zone, p = S.pos[zk];
+  const m = nearestMob(zk, 38);
+  if (!m) { swing = 0.3; return; }
+  const spec = SPECIES[m.s];
+  const firstTime = !isCaught(spec.id);
+  S.caught[spec.id] = (S.caught[spec.id] | 0) + 1;
+  S.mobs[zk] = S.mobs[zk].filter(x => x !== m);
+  S.mobs[zk].push(newMob(zk, genMap(zk), p));
+  toast = { t: 2.4, id: spec.id, isNew: firstTime };
+  swing = 0.32;
+  tutAdvance(3);
+  saveNow();
+}
+
+function updateZone(dt) {
+  const zk = S.zone, map = genMap(zk), p = S.pos[zk];
+  const creep = !!(keys["shift"]);
+  let dx = 0, dy = 0;
+  if (keys["a"] || keys["arrowleft"])  dx -= 1;
+  if (keys["d"] || keys["arrowright"]) dx += 1;
+  if (keys["w"] || keys["arrowup"])    dy -= 1;
+  if (keys["s"] || keys["arrowdown"])  dy += 1;
+  const moving = (dx || dy) ? 1 : 0;
+  if (moving) {
+    const len = Math.hypot(dx, dy) || 1;
+    const spd = creep ? 46 : 108;
+    dx = dx / len * spd * dt; dy = dy / len * spd * dt;
+    if (Math.abs(dx) > Math.abs(dy)) S.dir = dx < 0 ? "left" : "right";
+    else S.dir = dy < 0 ? "up" : "down";
+    moveTo(map, p, p.x + dx, p.y + dy);
+    walkAnim += dt * (creep ? 4 : 9);
+    tutWalk += Math.hypot(dx, dy);
+  } else walkAnim = 0;
+
+  if (swing > 0) swing = Math.max(0, swing - dt);
+  if (toast) { toast.t -= dt; if (toast.t <= 0) toast = null; }
+
+  // creatures
+  const speedF = creep ? 0.25 : (moving ? 1 : 0);
+  for (const m of S.mobs[zk]) {
+    const spec = SPECIES[m.s];
+    m.a += dt;
+    const dxp = p.x - m.x, dyp = p.y - m.y;
+    const d = Math.hypot(dxp, dyp) || 0.001;
+    const R = 96 + spec.rar * 18;
+    const sens = 1 + spec.rar * 0.25;
+
+    if (m.st === "flee") {
+      const ang = Math.atan2(m.ty - m.y, m.tx - m.x);
+      const nx = m.x + Math.cos(ang) * 155 * dt, ny = m.y + Math.sin(ang) * 155 * dt;
+      if (!blockedAt(map, nx, ny)) { m.x = nx; m.y = ny; }
+      else { const sp2 = openSpot(map, p, 220); m.tx = sp2.x; m.ty = sp2.y; }
+      m.t -= dt;
+      if (m.t <= 0 || Math.hypot(m.tx - m.x, m.ty - m.y) < 8) {
+        m.st = "wander"; m.al = 0; m.t = rnd(0.5, 1.6);
+        m.hx = m.x; m.hy = m.y;
+      }
+      continue;
+    }
+
+    // alertness
+    let g;
+    if (d < R) { const near = 1 - d / R; g = near * (0.30 + 2.6 * speedF) * sens - 0.25; }
+    else g = -0.6;
+    m.al = clamp(m.al + g * dt, 0, 1);
+    if (m.al >= 1) {
+      const sp2 = openSpot(map, p, 230);
+      m.tx = sp2.x; m.ty = sp2.y; m.st = "flee"; m.t = 1.8; m.al = 0;
+      continue;
+    }
+
+    // wander behaviour
+    m.t -= dt;
+    const beh = spec.beh;
+    if (beh === "hop") {
+      if (m.t <= 0) {
+        m.t = rnd(0.7, 1.8);
+        const a = rnd(0, Math.PI * 2), r = rnd(18, 44);
+        m.tx = m.hx + Math.cos(a) * r; m.ty = m.hy + Math.sin(a) * r;
+      }
+      stepTo(map, m, 78 * dt);
+    } else if (beh === "drift") {
+      if (m.t <= 0) {
+        m.t = rnd(1.2, 2.6);
+        const a = rnd(0, Math.PI * 2), r = rnd(26, 60);
+        m.tx = m.hx + Math.cos(a) * r; m.ty = m.hy + Math.sin(a) * r;
+      }
+      stepTo(map, m, 30 * dt);
+    } else if (beh === "crawl") {
+      if (m.t <= 0) {
+        m.t = rnd(2.0, 4.0);
+        const a = rnd(0, Math.PI * 2), r = rnd(14, 34);
+        m.tx = m.hx + Math.cos(a) * r; m.ty = m.hy + Math.sin(a) * r;
+      }
+      stepTo(map, m, 12 * dt);
+    } else if (beh === "flee") {
+      if (d < 82) {
+        m.tx = m.x - dxp / d * 60; m.ty = m.y - dyp / d * 60;
+        stepTo(map, m, 40 * dt);
+        m.hx = m.x; m.hy = m.y;
+      } else {
+        if (m.t <= 0) {
+          m.t = rnd(1.0, 2.4);
+          const a = rnd(0, Math.PI * 2), r = rnd(16, 40);
+          m.tx = m.hx + Math.cos(a) * r; m.ty = m.hy + Math.sin(a) * r;
+        }
+        stepTo(map, m, 26 * dt);
+      }
+    } else { // idle
+      if (m.t <= 0) {
+        m.t = rnd(1.4, 3.2);
+        const a = rnd(0, Math.PI * 2), r = rnd(10, 30);
+        m.tx = m.hx + Math.cos(a) * r; m.ty = m.hy + Math.sin(a) * r;
+      }
+      stepTo(map, m, 18 * dt);
+    }
+  }
+
+  // camera
+  const worldW = map.w * TS, worldH = map.h * TS;
+  cam.x = clamp(Math.round(p.x - W / 2), 0, Math.max(0, worldW - W));
+  cam.y = clamp(Math.round(p.y - H / 2), 0, Math.max(0, worldH - H));
+
+  // tutorial progression
+  const st = tutStep();
+  if (st) {
+    if (S.tut.step === 0 && tutWalk > 130) tutAdvance(0);
+    else if (S.tut.step === 1) { const n = nearestMob(zk, 150); if (n) tutAdvance(1); }
+    else if (S.tut.step === 2) { const n = nearestMob(zk, 76); if (n && creep) tutAdvance(2); }
+  }
+
+  // persistence: tile change / stop / throttle
+  const tk = Math.floor(p.x / TS) + "," + Math.floor(p.y / TS);
+  markDirty();
+  if (tk !== lastTile) { lastTile = tk; saveNow(); }
+  else if (!moving && wasMoving) saveNow();
+  wasMoving = !!moving;
+  tickSave(performance.now(), !!moving);
+}
+
+function stepTo(map, m, step) {
+  const dx = m.tx - m.x, dy = m.ty - m.y, d = Math.hypot(dx, dy);
+  if (d < 1) return;
+  const nx = m.x + dx / d * Math.min(step, d), ny = m.y + dy / d * Math.min(step, d);
+  if (!blockedAt(map, nx, ny)) { m.x = nx; m.y = ny; }
+  else { m.tx = m.hx; m.ty = m.hy; m.t = 0.2; }
+}
+
+/* ==========================================================================
+   TERRARIUM SIMULATION (side-on)
+   ========================================================================== */
+const TX = 64, TY = 74;                 // tank origin
+const TWPX = TW * TS, THPX = TH * TS;   // 384 x 224
+let tankMobs = [];                      // transient, rebuilt on entry
+
+function tankCell(mx, my) {
+  if (mx < TX || my < TY || mx >= TX + TWPX || my >= TY + THPX) return null;
+  const cx = Math.floor((mx - TX) / TS), cy = Math.floor((my - TY) / TS);
+  return { cx, cy, i: cy * TW + cx };
+}
+function surfaceY(t, col) {
+  for (let r = 0; r < TH; r++) {
+    const v = t.g[r * TW + col];
+    if (v === 1 || v === 4) return TY + r * TS;
+  }
+  return TY + THPX;
+}
+function rebuildTankMobs() {
+  const t = S.tanks[S.tank];
+  tankMobs = t.res.map(id => {
+    const spec = SPECIES[id];
+    const col = (Math.random() * TW) | 0;
+    const x = TX + col * TS + TS / 2;
+    const fly = spec.beh === "drift";
+    const y = fly ? TY + rnd(24, THPX - 40) : surfaceY(t, col) - 11;
+    return { id, x, y, tx: x, ty: y, t: rnd(0.2, 1.5), a: 0, fly };
+  });
+}
+function updateTank(dt) {
+  const t = S.tanks[S.tank];
+  for (const m of tankMobs) {
+    const spec = SPECIES[m.id];
+    const h = happiness(spec, t);
+    const spd = 5 + h * 32;
+    m.a += dt * (0.4 + h * 1.6);
+    m.t -= dt;
+    if (m.t <= 0) {
+      m.t = lerp(3.2, 0.7, h);
+      const col = (Math.random() * TW) | 0;
+      m.tx = TX + col * TS + rnd(8, TS - 8);
+      m.ty = m.fly ? TY + rnd(20, THPX - 36) : surfaceY(t, col) - 11;
+    }
+    const dx = m.tx - m.x, dy = m.ty - m.y, d = Math.hypot(dx, dy);
+    if (d > 1) { m.x += dx / d * Math.min(spd * dt, d); m.y += dy / d * Math.min(spd * dt, d); }
+    // keep the sprite, its mood bar and its sparkles fully inside the glass
+    m.x = clamp(m.x, TX + 18, TX + TWPX - 18);
+    m.y = clamp(m.y, TY + 24, TY + THPX - 12);
+  }
+  // tutorial checks
+  if (tutStep()) {
+    const c = tankCounts(S.tanks[S.tank]);
+    if (S.tut.step === 4) tutAdvance(4);
+    else if (S.tut.step === 5 && c.soil >= 4) tutAdvance(5);
+    else if (S.tut.step === 6 && c.plant >= 3) tutAdvance(6);
+    else if (S.tut.step === 7 && S.tanks[S.tank].res.length > 0) tutAdvance(7);
+  }
+  tickSave(performance.now(), false);
+}
+
+const TOOL_VAL = { soil: 1, plant: 2, water: 3, rock: 4, erase: 0 };
+function paintDrag() {
+  if (S.screen !== "terr") return;
+  const c = tankCell(mouse.x, mouse.y);
+  if (!c) return;
+  const t = S.tanks[S.tank], v = TOOL_VAL[S.tool];
+  if (t.g[c.i] === v) return;
+  t.g[c.i] = v;
+  onTankEdit();
+}
+function onTankEdit() {
+  // keep resting creatures on the new surfaces
+  const t = S.tanks[S.tank];
+  for (const m of tankMobs) if (!m.fly) {
+    const col = clamp(Math.floor((m.x - TX) / TS), 0, TW - 1);
+    m.ty = surfaceY(t, col) - 11;
+  }
+  markDirty();
+  tickSave(performance.now(), true);
+}
+
+/* ==========================================================================
+   DRAWING — sprites
+   ========================================================================== */
+const SIL = MOSS1;
+function mk(X, Y, s, sil) {
+  return (x, y, w, h, col) => {
+    ctx.fillStyle = sil ? SIL : col;
+    ctx.fillRect(Math.round(X + x * s), Math.round(Y + y * s), Math.round(w * s), Math.round(h * s));
+  };
+}
+
+/* Every creature sprite is authored in a 12 x 10 unit box. */
+const SHAPES = {
+  beetle(P, c, f) {
+    const o = f ? 1 : 0;
+    P(1, 2 + o, 1, 1, c[2]); P(1, 6 - o, 1, 1, c[2]);
+    P(10, 2 - o, 1, 1, c[2]); P(10, 6 + o, 1, 1, c[2]);
+    P(2, 1, 8, 8, c[0]);
+    P(3, 2, 2, 6, c[1]);
+    P(6, 1, 1, 8, c[2]);
+    P(4, 0, 4, 2, c[2]);
+    P(3, 0, 1, 1, c[2]); P(8, 0, 1, 1, c[2]);
+  },
+  moth(P, c, f) {
+    if (f) { P(0, 1, 5, 4, c[1]); P(7, 1, 5, 4, c[1]); P(1, 2, 2, 2, c[2]); P(9, 2, 2, 2, c[2]); }
+    else   { P(0, 3, 5, 4, c[1]); P(7, 3, 5, 4, c[1]); P(1, 4, 2, 2, c[2]); P(9, 4, 2, 2, c[2]); }
+    P(5, 1, 2, 8, c[0]);
+    P(5, 0, 2, 1, c[2]);
+    P(4, 0, 1, 1, c[2]); P(7, 0, 1, 1, c[2]);
+  },
+  snail(P, c, f) {
+    P(1 + (f ? 1 : 0), 7, 9, 2, c[1]);
+    P(3, 2, 7, 6, c[0]);
+    P(5, 4, 3, 3, c[2]);
+    P(6, 5, 1, 1, c[1]);
+    P(0, 5, 3, 3, c[1]);
+    P(0, 3, 1, 2, c[1]); P(2, 3, 1, 2, c[1]);
+  },
+  frog(P, c, f) {
+    const o = f ? 1 : 0;
+    P(0, 6 - o, 2, 3, c[0]); P(10, 6 - o, 2, 3, c[0]);
+    P(2, 3, 8, 6, c[0]);
+    P(3, 1, 6, 3, c[0]);
+    P(3, 1, 2, 2, c[1]); P(7, 1, 2, 2, c[1]);
+    P(4, 2, 1, 1, c[2]); P(8, 2, 1, 1, c[2]);
+    P(4, 5, 2, 1, c[2]); P(7, 6, 2, 1, c[2]);
+  },
+  spider(P, c, f) {
+    const o = f ? 1 : 0;
+    for (let i = 0; i < 3; i++) {
+      P(1, 2 + i * 2 + o, 3, 1, c[1]);
+      P(8, 2 + i * 2 - o, 3, 1, c[1]);
+    }
+    P(0, 3 + o, 1, 2, c[1]); P(11, 3 - o, 1, 2, c[1]);
+    P(4, 3, 4, 4, c[0]);
+    P(5, 1, 2, 2, c[0]);
+    P(5, 1, 1, 1, c[2]); P(6, 1, 1, 1, c[2]);
+  },
+  bug(P, c, f) {
+    const o = f ? 0 : 1;
+    P(1, o, 4, 3, c[1]); P(7, o, 4, 3, c[1]);
+    P(3, 3, 6, 6, c[0]);
+    P(3, 4, 6, 1, c[2]); P(3, 6, 6, 1, c[2]);
+    P(4, 2, 4, 2, c[2]);
+    P(4, 8, 1, 2, c[2]); P(7, 8, 1, 2, c[2]);
+  },
+  hop(P, c, f) {                     // grasshopper / cricket
+    const o = f ? 1 : 0;
+    P(1, 3 + o, 2, 4, c[1]);         // hind shin (kicks on the off frame)
+    P(2, 2, 5, 2, c[1]);             // hind thigh
+    P(2, 4, 7, 3, c[0]);             // body
+    P(3, 4, 5, 2, c[1]);             // wing case
+    P(8, 3, 3, 4, c[0]);             // head
+    P(9, 4, 1, 1, c[2]);             // eye
+    P(10, 1, 1, 2, c[2]); P(11, 0, 1, 2, c[2]);         // antennae
+    P(4, 7, 1, 2 - o, c[2]); P(6, 7, 1, 2 - o, c[2]);   // front legs
+  },
+  worm(P, c, f) {
+    for (let i = 0; i < 5; i++) {
+      const yy = 3 + ((i + (f ? 1 : 0)) % 2 ? 1 : 0);
+      P(i * 2, yy, 2, 3, i % 2 ? c[1] : c[0]);
+    }
+    P(10, 3 + (f ? 1 : 0), 2, 3, c[0]);
+    P(11, 4 + (f ? 1 : 0), 1, 1, c[2]);
+  },
+  crab(P, c, f) {
+    const o = f ? 1 : 0;
+    P(0, 2 + o, 3, 3, c[1]); P(9, 2 - o, 3, 3, c[1]);
+    P(3, 3, 6, 4, c[0]);
+    P(3, 7, 1, 2, c[2]); P(5, 7, 1, 2, c[2]); P(7, 7, 1, 2, c[2]);
+    P(4, 2, 1, 2, c[2]); P(7, 2, 1, 2, c[2]);
+  },
+  fish(P, c, f) {
+    const o = f ? 1 : 0;
+    P(2, 3, 7, 4, c[0]);
+    P(3, 2, 5, 1, c[0]); P(3, 7, 4, 1, c[1]);
+    P(9, 3 - o, 2, 4, c[1]);
+    P(11, 2 - o, 1, 6, c[1]);
+    P(3, 4, 1, 1, c[2]);
+  },
+  bird(P, c, f) {
+    const o = f ? 1 : 0;
+    P(3, 2, 6, 6, c[0]);
+    P(2, 1, 4, 4, c[0]);
+    P(0, 3, 2, 1, c[2]);
+    P(3, 2, 1, 1, c[2]);
+    P(8, 3, 4, 2, c[1]);
+    P(4, 8, 1, 2 - o, c[2]); P(7, 8, 1, 1 + o, c[2]);
+  },
+  glow(P, c, f) {
+    if (f) P(1, 2, 10, 6, c[1]);
+    P(2, 3, 8, 4, c[0]);
+    P(4, 4, 1, 2, c[2]); P(6, 4, 1, 2, c[2]); P(8, 4, 1, 2, c[2]);
+    P(0, 4, 2, 2, c[2]);
+  },
+  crystal(P, c, f) {
+    P(3, 0, 2, 5, c[1]); P(7, 1, 2, 4, c[1]);
+    P(5, 1, 2, 3, f ? c[1] : c[2]);
+    P(3, 4, 6, 5, c[0]);
+    P(4, 5, 1, 1, c[2]); P(7, 5, 1, 1, c[2]);
+    P(2, 8, 1, 2, c[2]); P(9, 8, 1, 2, c[2]);
+  },
+};
+
+function drawCreature(spec, x, y, s, frame, sil) {
+  const P = mk(x, y, s, sil);
+  (SHAPES[spec.shape] || SHAPES.beetle)(P, spec.c, frame);
+}
+/* centred helper — 12x10 box */
+function drawCreatureC(spec, cx, cy, s, frame, sil) {
+  drawCreature(spec, cx - 6 * s, cy - 5 * s, s, frame, sil);
+}
+
+/* ---- player: top-down, 4 directions, 3 walk frames --------------------- */
+const HAIR = MOSS1, SKIN = WARM3, SHIRT = BLU3, SHIRT2 = BLU2, PANTS = BLU1, BOOT = SOIL1;
+function drawPlayer(x, y, dir, frame) {
+  // 16 x 24 sprite, top-left at (x, y)
+  const flip = dir === "right";
+  const P = (px, py, w, h, col) => {
+    ctx.fillStyle = col;
+    const fx = flip ? (16 - px - w) : px;
+    ctx.fillRect(Math.round(x + fx), Math.round(y + py), w, h);
+  };
+  const legOff = frame === 1 ? 1 : frame === 2 ? -1 : 0;
+
+  if (dir === "up") {
+    P(3, 0, 10, 9, HAIR); P(2, 2, 2, 6, HAIR); P(12, 2, 2, 6, HAIR);
+  } else if (dir === "down") {
+    P(3, 0, 10, 4, HAIR); P(2, 2, 2, 6, HAIR); P(12, 2, 2, 6, HAIR);
+    P(4, 4, 8, 5, SKIN);
+    P(5, 6, 2, 1, INK); P(9, 6, 2, 1, INK);
+  } else { // left / right profile
+    P(3, 0, 9, 4, HAIR); P(2, 2, 2, 6, HAIR); P(11, 1, 2, 5, HAIR);
+    P(4, 4, 7, 5, SKIN);
+    P(5, 6, 1, 1, INK);
+  }
+  P(3, 9, 10, 7, SHIRT);
+  P(4, 9, 8, 1, SHIRT2);
+  if (dir === "left" || dir === "right") P(2, 10 + legOff, 3, 5, SKIN);
+  else { P(1, 10 + legOff, 2, 5, SKIN); P(13, 10 - legOff, 2, 5, SKIN); }
+  P(4, 16 + legOff, 3, 4, PANTS); P(9, 16 - legOff, 3, 4, PANTS);
+  P(4, 20 + legOff, 3, 2, BOOT);  P(9, 20 - legOff, 3, 2, BOOT);
+}
+
+function drawNet(px, py, dir, t) {
+  const reach = Math.round(lerp(6, 22, 1 - Math.abs(t - 0.16) / 0.16));
+  let ox = 0, oy = 0;
+  if (dir === "left") ox = -reach; else if (dir === "right") ox = reach;
+  else if (dir === "up") oy = -reach; else oy = reach;
+  const cx = px + ox, cy = py - 12 + oy;
+  ctx.fillStyle = SOIL3;
+  ctx.fillRect(Math.round(px - 1), Math.round(py - 14), 2, 4);
+  ctx.fillStyle = WHT;
+  ctx.fillRect(Math.round(cx - 7), Math.round(cy - 7), 14, 2);
+  ctx.fillRect(Math.round(cx - 7), Math.round(cy + 5), 14, 2);
+  ctx.fillRect(Math.round(cx - 7), Math.round(cy - 5), 2, 10);
+  ctx.fillRect(Math.round(cx + 5), Math.round(cy - 5), 2, 10);
+  ctx.fillStyle = PALE;
+  ctx.fillRect(Math.round(cx - 5), Math.round(cy - 5), 10, 10);
+}
+
+/* ==========================================================================
+   DRAWING — tiles
+   ========================================================================== */
+/* LAYER 1 — ground. Runs for EVERY visible tile and only ever paints the
+   flat ground for that zone plus, for tile 2, walkable ground detail
+   (tall grass / reeds / ferns / puddles) and the occasional decorative pip.
+   Tiles that carry a solid prop (v >= 3) get plain ground here; the prop
+   itself is painted afterwards by drawProp so nothing is drawn on a tile
+   that does not actually have it. */
+function drawGround(zk, v, x, y, tx, ty) {
+  const seed = ZONES[zk].seed;
+  const r = hsh(tx, ty, seed + 31);
+  const r2 = hsh(tx + 5, ty + 3, seed + 77);
+  const plain = v < 3;
+
+  if (zk === "meadow") {
+    ctx.fillStyle = v === 1 ? MOSS3 : MOSS4;
+    ctx.fillRect(x, y, TS, TS);
+    if (v === 2) {
+      ctx.fillStyle = MOSS3;
+      for (let i = 0; i < 5; i++)
+        ctx.fillRect(x + 3 + ((hsh(tx, ty + i, seed + 11) * 26) | 0),
+                     y + 3 + ((hsh(tx + i, ty, seed + 13) * 22) | 0), 2, 7);
+      ctx.fillStyle = MOSS5;
+      ctx.fillRect(x + 6 + ((r * 16) | 0), y + 8 + ((r2 * 12) | 0), 2, 5);
+    } else if (plain && r > 0.90) {
+      ctx.fillStyle = r2 > 0.5 ? WARM3 : WHT;
+      ctx.fillRect(x + 8 + ((r2 * 14) | 0), y + 9 + ((r * 14) | 0), 3, 3);
+    } else if (plain && r > 0.74) {
+      ctx.fillStyle = MOSS5;
+      ctx.fillRect(x + 5 + ((r2 * 20) | 0), y + 6 + ((r * 20) | 0), 3, 2);
+    }
+    return;
+  }
+
+  if (zk === "pond") {
+    ctx.fillStyle = v === 1 ? MOSS3 : MOSS4;
+    ctx.fillRect(x, y, TS, TS);
+    if (v === 2) {
+      ctx.fillStyle = MOSS2;
+      for (let i = 0; i < 4; i++)
+        ctx.fillRect(x + 4 + i * 7, y + 4 + ((hsh(tx + i, ty, seed + 21) * 8) | 0), 2, 20);
+      ctx.fillStyle = SOIL3; ctx.fillRect(x + 11, y + 2, 3, 6);
+    } else if (plain && r > 0.86) {
+      ctx.fillStyle = MOSS5;
+      ctx.fillRect(x + 7 + ((r2 * 16) | 0), y + 10 + ((r * 14) | 0), 3, 3);
+    }
+    return;
+  }
+
+  if (zk === "forest") {
+    ctx.fillStyle = v === 1 ? MOSS1 : SOIL2;
+    ctx.fillRect(x, y, TS, TS);
+    if (v === 2) {
+      ctx.fillStyle = MOSS2;
+      ctx.fillRect(x + 15, y + 6, 2, 20);
+      for (let i = 0; i < 4; i++) {
+        ctx.fillRect(x + 6, y + 8 + i * 5, 9, 2);
+        ctx.fillRect(x + 17, y + 10 + i * 5, 9, 2);
+      }
+      ctx.fillStyle = MOSS3; ctx.fillRect(x + 14, y + 4, 4, 4);
+    } else if (plain && r > 0.92) {
+      ctx.fillStyle = WARM1; ctx.fillRect(x + 10 + ((r2 * 10) | 0), y + 12, 7, 4);
+      ctx.fillStyle = PALE;  ctx.fillRect(x + 12 + ((r2 * 10) | 0), y + 16, 3, 4);
+    } else if (plain && r > 0.78) {
+      ctx.fillStyle = SOIL1;
+      ctx.fillRect(x + 6 + ((r2 * 18) | 0), y + 8 + ((r * 16) | 0), 4, 2);
+    }
+    return;
+  }
+
+  // cave
+  ctx.fillStyle = v === 1 ? DEEP : ST1;
+  ctx.fillRect(x, y, TS, TS);
+  if (v === 2) {
+    ctx.fillStyle = BLU1; ctx.fillRect(x + 3, y + 8, 26, 16);
+    ctx.fillStyle = BLU2; ctx.fillRect(x + 6, y + 11, 20, 10);
+    ctx.fillStyle = BLU3; ctx.fillRect(x + 10, y + 13, 7, 3);
+  } else if (plain && r > 0.86) {
+    ctx.fillStyle = ST2;
+    ctx.fillRect(x + 6 + ((r2 * 18) | 0), y + 8 + ((r * 16) | 0), 4, 3);
+  }
+}
+
+/* LAYER 2 — props. Called ONLY for tiles whose value is 3 or 4. */
+function drawProp(zk, v, x, y, tx, ty) {
+  const seed = ZONES[zk].seed;
+  const r = hsh(tx, ty, seed + 31), r2 = hsh(tx + 5, ty + 3, seed + 77);
+
+  if (zk === "meadow") {
+    if (v === 3) {                                   // boulder
+      ctx.fillStyle = ST1; ctx.fillRect(x + 4, y + 10, 24, 16);
+      ctx.fillStyle = ST2; ctx.fillRect(x + 6, y + 5, 20, 18);
+      ctx.fillStyle = ST3; ctx.fillRect(x + 10, y + 8, 8, 5);
+    } else {                                         // bush
+      ctx.fillStyle = MOSS1; ctx.fillRect(x + 3, y + 7, 26, 21);
+      ctx.fillStyle = MOSS2; ctx.fillRect(x + 5, y + 3, 22, 21);
+      ctx.fillStyle = MOSS3; ctx.fillRect(x + 9, y + 7, 8, 7);
+      ctx.fillStyle = LEAF;  ctx.fillRect(x + 19, y + 15, 4, 4);
+    }
+    return;
+  }
+  if (zk === "pond") {                               // open water / lily pad
+    ctx.fillStyle = BLU2; ctx.fillRect(x, y, TS, TS);
+    ctx.fillStyle = BLU3;
+    ctx.fillRect(x + 4 + ((r * 10) | 0), y + 7, 14, 2);
+    ctx.fillRect(x + 8 + ((r2 * 10) | 0), y + 21, 10, 2);
+    if (v === 4) {
+      ctx.fillStyle = MOSS3; ctx.fillRect(x + 4, y + 6, 24, 20);
+      ctx.fillStyle = MOSS4; ctx.fillRect(x + 6, y + 8, 20, 14);
+      ctx.fillStyle = BLU2;  ctx.fillRect(x + 14, y + 6, 4, 8);
+      ctx.fillStyle = PALE;  ctx.fillRect(x + 18, y + 12, 6, 6);
+    }
+    return;
+  }
+  if (zk === "forest") {
+    if (v === 3) {                                   // tree, seen from above
+      ctx.fillStyle = MOSS1; ctx.fillRect(x, y + 2, TS, 28);
+      ctx.fillStyle = MOSS2; ctx.fillRect(x + 2, y, 28, 28);
+      ctx.fillStyle = MOSS3; ctx.fillRect(x + 6, y + 5, 12, 10);
+      ctx.fillStyle = SOIL1; ctx.fillRect(x + 13, y + 12, 6, 6);
+    } else {                                         // fallen log
+      ctx.fillStyle = SOIL1; ctx.fillRect(x, y + 8, TS, 18);
+      ctx.fillStyle = SOIL3; ctx.fillRect(x, y + 6, TS, 14);
+      ctx.fillStyle = SOIL1; ctx.fillRect(x + 4, y + 9, 4, 8);
+      ctx.fillRect(x + 20, y + 9, 4, 8);
+      ctx.fillStyle = MOSS3; ctx.fillRect(x + 10, y + 6, 8, 3);
+    }
+    return;
+  }
+  if (v === 3) {                                     // cave wall
+    ctx.fillStyle = INK; ctx.fillRect(x, y, TS, TS);
+    ctx.fillStyle = ST1; ctx.fillRect(x + 2, y + 2, 28, 26);
+    ctx.fillStyle = ST2; ctx.fillRect(x + 5, y + 4, 12, 9);
+  } else {                                           // crystal cluster
+    ctx.fillStyle = DEEP; ctx.fillRect(x, y, TS, TS);
+    ctx.fillStyle = BLU2; ctx.fillRect(x + 6, y + 10, 6, 18);
+    ctx.fillStyle = BLU4; ctx.fillRect(x + 8, y + 4, 6, 22);
+    ctx.fillStyle = BLU5; ctx.fillRect(x + 18, y + 12, 5, 14);
+    ctx.fillStyle = WHT;  ctx.fillRect(x + 9, y + 8, 2, 6);
+  }
+}
+
+/* ==========================================================================
+   DRAWING — UI primitives
+   ========================================================================== */
+function panel(x, y, w, h, fill) {
+  ctx.fillStyle = INK;   ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = fill || PANEL; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = BORDER; ctx.fillRect(x, y, w, 2);
+}
+function bar(x, y, w, h, frac, fill, back) {
+  ctx.fillStyle = INK; ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+  ctx.fillStyle = back || PANEL2; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = fill; ctx.fillRect(x, y, Math.round(w * clamp(frac, 0, 1)), h);
+}
+function button(x, y, w, h, label, act, opts) {
+  opts = opts || {};
+  const enabled = opts.enabled !== false;
+  const r = { x, y, w, h, act, on: enabled };
+  ui.push(r);
+  const hot = enabled && hit(r);
+  const sel = !!opts.sel;
+  ctx.fillStyle = INK; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = !enabled ? DIS_BG : sel ? MOSS3 : hot ? MOSS2 : PANEL2;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = !enabled ? MOSS1 : sel ? MOSS5 : BORDER;
+  ctx.fillRect(x, y, w, 2);
+  const s = opts.scale || 2;
+  const col = !enabled ? DIS_FG : sel ? WHT : hot ? WHT : PALE;
+  PX.textCentered(ctx, label, x + w / 2, y + Math.round((h - 7 * s) / 2), s, col);
+  return r;
+}
+
+/* ==========================================================================
+   SCREEN: OUTDOOR ZONE
+   ========================================================================== */
+function drawZone() {
+  const zk = S.zone, map = genMap(zk), p = S.pos[zk];
+  const ox = -cam.x, oy = -cam.y;
+  const x0 = Math.max(0, Math.floor(cam.x / TS)), x1 = Math.min(map.w - 1, Math.ceil((cam.x + W) / TS));
+  const y0 = Math.max(0, Math.floor(cam.y / TS)), y1 = Math.min(map.h - 1, Math.ceil((cam.y + H) / TS));
+
+  /* draw order: 1 ground -> 2 props -> 3 creatures -> 4 player -> 5 UI */
+  for (let ty = y0; ty <= y1; ty++)
+    for (let tx = x0; tx <= x1; tx++)
+      drawGround(zk, map.t[ty * map.w + tx], tx * TS + ox, ty * TS + oy, tx, ty);
+  for (let ty = y0; ty <= y1; ty++)
+    for (let tx = x0; tx <= x1; tx++) {
+      const v = map.t[ty * map.w + tx];
+      if (v >= 3) drawProp(zk, v, tx * TS + ox, ty * TS + oy, tx, ty);
+    }
+
+  // creatures
+  const near = nearestMob(zk, 38);
+  for (const m of S.mobs[zk]) {
+    const spec = SPECIES[m.s];
+    const frame = (Math.floor(m.a * 5) % 2) === 1;
+    drawCreatureC(spec, m.x + ox, m.y + oy, 2, frame, false);
+    const dx = m.x - p.x, dy = m.y - p.y, d = Math.hypot(dx, dy);
+    if (d < 130 || m.al > 0.02) {
+      const bx = Math.round(m.x + ox - 14), by = Math.round(m.y + oy - 22);
+      bar(bx, by, 28, 5, m.al, m.al > 0.66 ? ALARM : m.al > 0.33 ? WARM2 : MOSS5);
+    }
+    if (m.st === "flee") PX.text(ctx, "!", Math.round(m.x + ox - 2), Math.round(m.y + oy - 34), 2, ALARM);
+    if (m === near) PX.textCentered(ctx, "E", Math.round(m.x + ox), Math.round(m.y + oy - 36), 2, WHT);
+  }
+
+  // player
+  const frame = walkAnim > 0 ? [0, 1, 0, 2][Math.floor(walkAnim) % 4] : 0;
+  drawPlayer(Math.round(p.x + ox - 8), Math.round(p.y + oy - 24), S.dir, frame);
+  if (swing > 0) drawNet(Math.round(p.x + ox), Math.round(p.y + oy), S.dir, swing);
+
+  /* ---- HUD ---- */
+  ctx.fillStyle = INK; ctx.fillRect(0, 0, W, 34);
+  ctx.fillStyle = MOSS1; ctx.fillRect(0, 34, W, 2);
+  PX.text(ctx, ZONES[zk].name, 12, 10, 2, PALE);
+  PX.textRight(ctx, "CAUGHT " + caughtCount() + "/" + SPECIES.length, 462, 10, 2, MOSS5);
+  button(470, 4, 28, 26, "?", "help", { scale: 2 });
+
+  const st = tutStep();
+  if (st && st.panel) { drawTutPanel(st); return; }
+
+  /* Overlays are placed so they can never sit on top of the player, whose
+     on-screen sprite occupies (py - 24 .. py). */
+  const py = p.y + oy;
+  if (st && st.where === "zone") {
+    const bx = 16, by = py > 250 ? 48 : 258, bw = 480, bh = 104;
+    panel(bx, by, bw, bh);
+    PX.text(ctx, st.lines[0], bx + 16, by + 16, 2, WHT);
+    if (st.lines[1]) PX.text(ctx, st.lines[1], bx + 16, by + 38, 2, WHT);
+    PX.text(ctx, "STEP " + (S.tut.step + 1) + " OF " + TUT.length, bx + 16, by + 68, 2, MOSS5);
+    button(bx + bw - 130, by + 62, 114, 28, "SKIP", "tutskip");
+  } else {
+    ctx.fillStyle = INK; ctx.fillRect(0, H - 26, W, 26);
+    PX.textCentered(ctx, "E:NET  T:TANK  L:LOG  M:MAP  H:HELP", W / 2, H - 19, 2, MOSS5);
+  }
+
+  if (toast) drawToast(py);
+}
+
+function drawToast(py) {
+  const spec = SPECIES[toast.id];
+  // 48..100 normally; 164..216 when the player is high up or the tutorial
+  // banner has moved to the top. Neither band ever meets the player sprite.
+  const bx = 126, by = (py > 250 || py < 150) ? 164 : 48, bw = 260, bh = 52;
+  panel(bx, by, bw, bh, PANEL2);
+  drawCreature(spec, bx + 18, by + 16, 2, (Math.floor(toast.t * 6) % 2) === 1, false);
+  PX.text(ctx, toast.isNew ? "NEW SPECIES!" : "CAUGHT", bx + 60, by + 8, 2, toast.isNew ? WARM3 : MOSS5);
+  PX.text(ctx, spec.name, bx + 60, by + 28, 2, WHT);
+}
+
+function drawTutPanel(st) {
+  const bx = 36, by = 76, bw = 440, bh = 220;
+  ctx.fillStyle = SHADE; ctx.fillRect(0, 0, W, H);
+  panel(bx, by, bw, bh);
+  PX.textCentered(ctx, st.title, W / 2, by + 22, 3, WARM3);
+  let y = by + 64;
+  for (const line of st.body) { if (line) PX.text(ctx, line, bx + 22, y, 2, PALE); y += 22; }
+  button(bx + (bw - 150) / 2, by + bh - 46, 150, 32, "GOT IT", "tutdone");
+}
+
+/* ==========================================================================
+   SCREEN: TERRARIUM (flat side-on)
+   ========================================================================== */
+const TOOLS = [["SOIL", "soil"], ["PLANT", "plant"], ["WATER", "water"], ["ROCK", "rock"], ["ERASE", "erase"]];
+
+function drawTankTile(v, x, y, cx, cy, above) {
+  if (v === 1) {           // soil
+    ctx.fillStyle = SOIL2; ctx.fillRect(x, y, TS, TS);
+    ctx.fillStyle = SOIL1;
+    for (let i = 0; i < 5; i++)
+      ctx.fillRect(x + 3 + ((hsh(cx, cy + i, 4) * 24) | 0), y + 4 + ((hsh(cx + i, cy, 8) * 24) | 0), 3, 3);
+    if (above !== 1 && above !== 4) { ctx.fillStyle = SOIL3; ctx.fillRect(x, y, TS, 4); }
+  } else if (v === 2) {    // plant
+    ctx.fillStyle = MOSS2; ctx.fillRect(x + 14, y + 4, 4, 28);
+    ctx.fillStyle = MOSS3;
+    ctx.fillRect(x + 4, y + 10, 11, 4); ctx.fillRect(x + 17, y + 16, 11, 4);
+    ctx.fillStyle = MOSS4;
+    ctx.fillRect(x + 6, y + 20, 9, 4);  ctx.fillRect(x + 17, y + 6, 9, 4);
+    ctx.fillStyle = LEAF;  ctx.fillRect(x + 12, y + 1, 8, 5);
+    ctx.fillStyle = MOSS5; ctx.fillRect(x + 4, y + 26, 8, 3);
+  } else if (v === 3) {    // water
+    ctx.fillStyle = BLU2; ctx.fillRect(x, y, TS, TS);
+    ctx.fillStyle = BLU3; ctx.fillRect(x + 4, y + 10, 16, 3); ctx.fillRect(x + 14, y + 22, 14, 3);
+    if (above !== 3) { ctx.fillStyle = BLU4; ctx.fillRect(x, y, TS, 4); ctx.fillStyle = BLU5; ctx.fillRect(x + 6, y, 10, 2); }
+  } else if (v === 4) {    // rock
+    ctx.fillStyle = ST1; ctx.fillRect(x + 1, y + 6, 30, 26);
+    ctx.fillStyle = ST2; ctx.fillRect(x + 4, y + 3, 24, 24);
+    ctx.fillStyle = ST3; ctx.fillRect(x + 8, y + 7, 10, 6);
+    ctx.fillStyle = ST1; ctx.fillRect(x + 20, y + 16, 7, 6);
+  }
+}
+
+function drawTerr() {
+  const t = S.tanks[S.tank], free = S.tank === FREE_TANK;
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+
+  /* top bar */
+  ctx.fillStyle = INK; ctx.fillRect(0, 0, W, 44);
+  for (let i = 0; i < TANK_COUNT; i++) {
+    const lab = i === FREE_TANK ? "F" : String(i + 1);
+    button(12 + i * 52, 8, 46, 28, lab, "tab:" + i,
+           { sel: S.tank === i, enabled: tankUnlocked(i) });
+  }
+  button(344, 8, 74, 28, "PETS", "pets", { enabled: !free });
+  button(426, 8, 74, 28, "BACK", "back");
+
+  /* status line */
+  let status;
+  if (free) status = "FREE TANK - DECORATE HOWEVER YOU LIKE";
+  else if (!tankUnlocked(S.tank)) status = "LOCKED - CATCH MORE CREATURES FIRST";
+  else {
+    let mood = 0;
+    for (const id of t.res) mood += happiness(SPECIES[id], t);
+    const avg = t.res.length ? Math.round(mood / t.res.length * 100) : 0;
+    status = tankLabel(S.tank) + " - " + t.res.length + "/" + TANK_SLOTS +
+             " PETS - MOOD " + avg + "%";
+  }
+  PX.text(ctx, status, 12, 52, 2, PALE);
+
+  /* glass frame + interior */
+  ctx.fillStyle = ST1; ctx.fillRect(TX - 4, TY - 4, TWPX + 8, THPX + 8);
+  ctx.fillStyle = ST2; ctx.fillRect(TX - 3, TY - 3, TWPX + 6, THPX + 6);
+  ctx.fillStyle = BLU5; ctx.fillRect(TX, TY, TWPX, THPX);
+  ctx.fillStyle = ST3; ctx.fillRect(TX - 3, TY - 3, TWPX + 6, 2);
+
+  for (let cy = 0; cy < TH; cy++) for (let cx = 0; cx < TW; cx++) {
+    const v = t.g[cy * TW + cx];
+    if (!v) continue;
+    const above = cy > 0 ? t.g[(cy - 1) * TW + cx] : 0;
+    drawTankTile(v, TX + cx * TS, TY + cy * TS, cx, cy, above);
+  }
+  /* faint build grid */
+  ctx.fillStyle = BLU4;
+  for (let cx = 1; cx < TW; cx++) ctx.fillRect(TX + cx * TS, TY, 1, THPX);
+  for (let cy = 1; cy < TH; cy++) ctx.fillRect(TX, TY + cy * TS, TWPX, 1);
+
+  /* residents */
+  for (const m of tankMobs) {
+    const spec = SPECIES[m.id];
+    const h = happiness(spec, t);
+    const frame = (Math.floor(m.a * 4) % 2) === 1;
+    drawCreatureC(spec, m.x, m.y, 2, frame, false);
+    bar(Math.round(m.x - 11), Math.round(m.y - 20), 22, 4, h,
+        h > 0.75 ? MOSS5 : h > 0.4 ? WARM2 : ST2, PANEL2);
+    if (h > 0.78 && (Math.floor(m.a * 2) % 2) === 0) {
+      ctx.fillStyle = WARM3;
+      ctx.fillRect(Math.round(m.x + 12), Math.round(m.y - 16), 3, 3);
+      ctx.fillRect(Math.round(m.x - 16), Math.round(m.y - 10), 2, 2);
+    }
+  }
+
+  /* hover cell */
+  const c = tankCell(mouse.x, mouse.y);
+  if (c) {
+    ctx.fillStyle = WHT;
+    const hx = TX + c.cx * TS, hy = TY + c.cy * TS;
+    ctx.fillRect(hx, hy, TS, 2); ctx.fillRect(hx, hy + TS - 2, TS, 2);
+    ctx.fillRect(hx, hy, 2, TS); ctx.fillRect(hx + TS - 2, hy, 2, TS);
+  }
+
+  /* toolbar */
+  for (let i = 0; i < TOOLS.length; i++)
+    button(20 + i * 96, 306, 88, 34, TOOLS[i][0], "tool:" + TOOLS[i][1], { sel: S.tool === TOOLS[i][1] });
+
+  /* hint / tutorial line */
+  const st = tutStep();
+  if (st && st.panel) { drawTutPanel(st); return; }
+  if (st && st.where === "terr")
+    PX.text(ctx, "> " + st.one, 12, 348, 2, WARM3);
+  else
+    PX.text(ctx, "CLICK TO PLACE. RIGHT CLICK REMOVES.", 12, 348, 2, MOSS5);
+}
+
+/* ==========================================================================
+   SCREEN: PETS (residents manager)
+   ========================================================================== */
+function caughtList() { return SPECIES.filter(s => isCaught(s.id)); }
+function petPages() { return Math.max(1, Math.ceil(caughtList().length / 6)); }
+
+function drawPets() {
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = INK; ctx.fillRect(0, 0, W, 44);
+  PX.text(ctx, "RESIDENTS", 16, 12, 3, WHT);
+  button(426, 8, 74, 28, "BACK", "backterr");
+
+  const t = S.tanks[S.tank];
+  PX.text(ctx, tankLabel(S.tank) + " - " + t.res.length + " OF " + TANK_SLOTS + " SLOTS USED",
+          16, 50, 2, MOSS5);
+
+  const list = caughtList();
+  S.petPage = clamp(S.petPage, 0, petPages() - 1);
+  const start = S.petPage * 6;
+
+  if (!list.length) PX.text(ctx, "CATCH SOMETHING FIRST!", 16, 100, 2, PALE);
+
+  for (let i = 0; i < 6; i++) {
+    const spec = list[start + i];
+    if (!spec) break;
+    const col = i % 2, row = (i / 2) | 0;
+    const x = 16 + col * 248, y = 66 + row * 60;
+    const selected = S.petSel === spec.id;
+    const r = { x, y, w: 232, h: 52, act: "petsel:" + spec.id };
+    ui.push(r);
+    const hot = hit(r);
+    ctx.fillStyle = INK; ctx.fillRect(x - 2, y - 2, 236, 56);
+    ctx.fillStyle = selected ? MOSS2 : hot ? PANEL2 : PANEL; ctx.fillRect(x, y, 232, 52);
+    ctx.fillStyle = selected ? MOSS5 : BORDER; ctx.fillRect(x, y, 232, 2);
+    drawCreature(spec, x + 9, y + 16, 2, false, false);
+    PX.text(ctx, spec.name, x + 42, y + 10, 2, WHT);
+    const at = housedIn(spec.id);
+    let sub, col2;
+    if (at === S.tank) { sub = "HERE - " + Math.round(happiness(spec, t) * 100) + "%"; col2 = MOSS5; }
+    else if (at >= 0)  { sub = "IN TANK " + (at + 1); col2 = BLU5; }
+    else               { sub = "NOT HOUSED"; col2 = ST3; }
+    PX.text(ctx, sub, x + 42, y + 30, 2, col2);
+  }
+
+  /* pager */
+  button(96, 248, 80, 28, "PREV", "petprev", { enabled: S.petPage > 0 });
+  PX.textCentered(ctx, "PAGE " + (S.petPage + 1) + "/" + petPages(), 256, 255, 2, PALE);
+  button(336, 248, 80, 28, "NEXT", "petnext", { enabled: S.petPage < petPages() - 1 });
+
+  /* detail */
+  panel(16, 278, 480, 74);
+  const id = S.petSel;
+  if (id >= 0 && isCaught(id)) {
+    const spec = SPECIES[id];
+    const at = housedIn(id);
+    const cnt = tankCounts(t);
+    PX.text(ctx, spec.name, 28, 288, 2, WHT);
+    if (at === S.tank)
+      PX.textRight(ctx, Math.round(happiness(spec, t) * 100) + "% HAPPY", 348, 288, 2, MOSS5);
+    PX.text(ctx, "SOIL " + cnt.soil + "/" + spec.pref.soil + "   PLANT " + cnt.plant + "/" + spec.pref.plant,
+            28, 310, 2, PALE);
+    PX.text(ctx, "WATER " + cnt.water + "/" + spec.pref.water + "   ROCK " + cnt.rock + "/" + spec.pref.rock,
+            28, 332, 2, PALE);
+    let lab, en = true;
+    if (S.tank === FREE_TANK) { lab = "FREE TANK"; en = false; }
+    else if (at === S.tank) lab = "MOVE OUT";
+    else if (t.res.length >= TANK_SLOTS) { lab = "TANK FULL"; en = false; }
+    else lab = at >= 0 ? "MOVE HERE" : "MOVE IN";
+    button(360, 304, 124, 34, lab, "movepet", { enabled: en });
+  } else {
+    PX.text(ctx, "PICK A CREATURE ABOVE TO SEE WHAT", 28, 296, 2, MOSS5);
+    PX.text(ctx, "IT LIKES AND MOVE IT INTO THE TANK.", 28, 320, 2, MOSS5);
+  }
+}
+
+/* ==========================================================================
+   SCREEN: CREATURE LOG
+   ========================================================================== */
+let logDetail = -1;    // transient: which species card is open
+function logPages() { return Math.ceil(SPECIES.length / 10); }
+
+function likesText(spec) {
+  const qual = n => n >= 6 ? "LOTS OF" : n >= 3 ? "SOME" : "A LITTLE";
+  const parts = [];
+  for (const m of MATS) if (spec.pref[m] > 0) parts.push(qual(spec.pref[m]) + " " + MAT_NAME[m]);
+  if (!parts.length) return "LIKES A BARE, EMPTY TANK.";
+  return "LIKES " + parts.join(", ") + ".";
+}
+
+function drawLog() {
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+  PX.textCentered(ctx, "CREATURE LOG", W / 2, 12, 3, WHT);
+  PX.textCentered(ctx, "FOUND " + caughtCount() + " OF " + SPECIES.length, W / 2, 40, 2, MOSS5);
+
+  S.logPage = clamp(S.logPage, 0, logPages() - 1);
+  const start = S.logPage * 10;
+  for (let i = 0; i < 10; i++) {
+    const spec = SPECIES[start + i];
+    if (!spec) break;
+    const col = i % 2, row = (i / 2) | 0;
+    const x = 16 + col * 248, y = 62 + row * 56;
+    const got = isCaught(spec.id);
+    const r = { x, y, w: 232, h: 46, act: "logsel:" + spec.id };
+    ui.push(r);
+    const hot = hit(r) && logDetail < 0;
+    ctx.fillStyle = INK; ctx.fillRect(x - 2, y - 2, 236, 50);
+    ctx.fillStyle = hot ? PANEL2 : PANEL; ctx.fillRect(x, y, 232, 46);
+    ctx.fillStyle = got ? BORDER : DIS_BG; ctx.fillRect(x, y, 232, 2);
+    drawCreature(spec, x + 9, y + 13, 2, false, !got);
+    PX.text(ctx, got ? spec.name : "? ? ?", x + 42, y + 8, 2, got ? WHT : ST1);
+    PX.text(ctx, ZONES[spec.zone].short + " " + (got ? RAR_NAME[spec.rar] : "???"),
+            x + 42, y + 26, 2, got ? MOSS5 : DIS_FG);
+  }
+
+  button(100, 344, 80, 30, "PREV", "logprev", { enabled: S.logPage > 0 });
+  PX.textCentered(ctx, "PAGE " + (S.logPage + 1) + "/" + logPages(), 246, 352, 2, PALE);
+  button(300, 344, 80, 30, "NEXT", "lognext", { enabled: S.logPage < logPages() - 1 });
+  button(424, 344, 76, 30, "BACK", "back");
+
+  if (logDetail >= 0) drawLogDetail(SPECIES[logDetail]);
+}
+
+function drawLogDetail(spec) {
+  ui = ui.filter(r => r.act === "logclose");   // detail owns the clicks
+  const got = isCaught(spec.id);
+  const bx = 36, by = 48, bw = 440, bh = 296;
+  ctx.fillStyle = SHADE; ctx.fillRect(0, 0, W, H);
+  panel(bx, by, bw, bh);
+  drawCreature(spec, bx + 24, by + 22, 4, false, !got);
+  PX.text(ctx, got ? spec.name : "? ? ?", bx + 92, by + 26, 3, got ? WHT : ST2);
+  PX.text(ctx, ZONES[spec.zone].name + " - " + (got ? RAR_NAME[spec.rar] : "???"),
+          bx + 92, by + 54, 2, MOSS5);
+  ctx.fillStyle = MOSS1; ctx.fillRect(bx + 20, by + 84, bw - 40, 2);
+
+  let y = by + 98;
+  if (got) {
+    for (const line of wrapPx(spec.note, bw - 44, 2)) { PX.text(ctx, line, bx + 22, y, 2, PALE); y += 22; }
+    y += 8;
+    for (const line of wrapPx(likesText(spec), bw - 44, 2)) { PX.text(ctx, line, bx + 22, y, 2, LEAF); y += 22; }
+    y += 8;
+    PX.text(ctx, "NETTED " + S.caught[spec.id] + " TIMES", bx + 22, y, 2, MOSS5);
+  } else {
+    PX.text(ctx, "NOT YET FOUND.", bx + 22, y, 2, ST3); y += 26;
+    for (const line of wrapPx("SEARCH THE " + ZONES[spec.zone].name + " AND LOOK CAREFULLY.", bw - 44, 2)) {
+      PX.text(ctx, line, bx + 22, y, 2, ST2); y += 22;
+    }
+  }
+  button(bx + (bw - 120) / 2, by + bh - 46, 120, 32, "CLOSE", "logclose");
+}
+
+/* ==========================================================================
+   SCREEN: ZONE SELECT
+   ========================================================================== */
+function drawZones() {
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+  PX.textCentered(ctx, "ZONES", W / 2, 14, 3, WHT);
+
+  for (let i = 0; i < ZONE_KEYS.length; i++) {
+    const zk = ZONE_KEYS[i], Z = ZONES[zk];
+    const x = 26, y = 50 + i * 68, w = 460, h = 60;
+    const open = zoneUnlocked(zk), here = S.zone === zk;
+    const r = { x, y, w, h, act: "go:" + zk, on: open };
+    ui.push(r);
+    const hot = open && hit(r);
+    ctx.fillStyle = INK; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+    ctx.fillStyle = !open ? DIS_BG : here ? MOSS2 : hot ? PANEL2 : PANEL;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = !open ? MOSS1 : here ? MOSS5 : BORDER; ctx.fillRect(x, y, w, 2);
+    PX.text(ctx, Z.name, x + 18, y + 10, 3, open ? WHT : DIS_FG);
+    let found = 0;
+    for (const s of BY_ZONE[zk]) if (isCaught(s.id)) found++;
+    const sub = open ? (found + " OF " + BY_ZONE[zk].length + " SPECIES FOUND")
+                     : ("LOCKED - CATCH " + Z.need + " SPECIES FIRST");
+    PX.text(ctx, sub, x + 18, y + 36, 2, open ? MOSS5 : DIS_FG);
+    if (here) PX.textRight(ctx, "* HERE", x + w - 18, y + 36, 2, WARM3);
+  }
+  PX.textCentered(ctx, "ATTRACTION " + attraction().toFixed(1) + " - DRAWS " + RAR_NAME[maxRarity()],
+                  W / 2, 324, 2, LEAF);
+  button(208, 346, 96, 30, "BACK", "back");
+}
+
+/* ==========================================================================
+   SCREEN: HELP
+   ========================================================================== */
+const HELP_LINES = [
+  ["WASD / ARROWS   WALK AROUND", PALE],
+  ["SHIFT           CREEP SLOWLY", PALE],
+  ["E               NET A CREATURE", PALE],
+  ["T  TERRARIUM    L  CREATURE LOG", PALE],
+  ["M  ZONE MAP     H  THIS HELP", PALE],
+  ["", PALE],
+  ["CREATURES NOTICE QUICK MOVEMENT.", MOSS5],
+  ["IF THE ALARM BAR FILLS THEY BOLT,", MOSS5],
+  ["BUT THEY ALWAYS COME BACK.", MOSS5],
+  ["", PALE],
+  ["BUILD HABITATS THEY LIKE. HAPPY", LEAF],
+  ["CREATURES DRAW RARER ONES OUTSIDE.", LEAF],
+];
+function drawHelp() {
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+  PX.textCentered(ctx, "HOW TO PLAY", W / 2, 14, 3, WHT);
+  let y = 46;
+  for (const [line, col] of HELP_LINES) { if (line) PX.text(ctx, line, 46, y, 2, col); y += 20; }
+  button(97, 302, 206, 34, "REPLAY TUTORIAL", "tutreplay");
+  button(319, 302, 96, 34, "CLOSE", "back");
+}
+
+/* ==========================================================================
+   MAIN LOOP
+   ========================================================================== */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  ensureZone(S.zone);
+  if (S.screen === "zone") updateZone(dt);
+  else if (S.screen === "terr") updateTank(dt);
+  else tickSave(now, false);
+
+  ui = [];
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = DEEP; ctx.fillRect(0, 0, W, H);
+  if (S.screen === "zone") drawZone();
+  else if (S.screen === "terr") drawTerr();
+  else if (S.screen === "pets") drawPets();
+  else if (S.screen === "log") drawLog();
+  else if (S.screen === "zones") drawZones();
+  else if (S.screen === "help") drawHelp();
+
+  requestAnimationFrame(frame);
+}
+
+/* boot */
+ensureZone(S.zone);
+if (S.screen === "terr" || S.screen === "pets") rebuildTankMobs();
+{
+  const p = S.pos[S.zone], map = genMap(S.zone);
+  cam.x = clamp(Math.round(p.x - W / 2), 0, Math.max(0, map.w * TS - W));
+  cam.y = clamp(Math.round(p.y - H / 2), 0, Math.max(0, map.h * TS - H));
+  lastTile = Math.floor(p.x / TS) + "," + Math.floor(p.y / TS);
+}
+saveNow();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

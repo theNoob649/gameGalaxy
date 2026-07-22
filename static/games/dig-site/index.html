@@ -1,0 +1,1483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Dig Site</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Fixed internal resolution 512x384, scaled 2x nearest-neighbour to 1024x768. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 1024px;
+    max-width: 100%;   /* responsive: shrink to the iframe, keep the ratio */
+    height: auto;
+    background: #191309;
+  }
+  .game-shell { padding: 8px; }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="512" height="384"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* ==========================================================================
+   THE DIG SITE — excavate fossils, assemble skeletons, run a museum.
+   Single self-contained file. Flat top-down pixel art. No fail state,
+   no wall-clock timers, nothing advances while the tab is closed.
+   ========================================================================== */
+
+const SLUG = "dig-site";
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const W = cv.width | 0, H = cv.height | 0;    // 512 x 384 internal resolution
+const TS = 32;                                // tile size
+
+/* ---- Palette: 18 named colours, sandy browns + dusty golds -------------- */
+const SAND1 = "#f2ddb0", SAND2 = "#ddc188", SAND3 = "#c1a166",
+      CLAY1 = "#cf9a63", CLAY2 = "#ac7742", CLAY3 = "#85572f",
+      ROCK1 = "#9c907c", ROCK2 = "#77705e", ROCK3 = "#534d40",
+      PIT1  = "#4a3a26", PIT2  = "#2e2418",
+      GOLD1 = "#ffd873", GOLD2 = "#d1962b",
+      BONE1 = "#f6ecd2", BONE2 = "#bfae88",
+      INK   = "#191309", TXT   = "#f8f0dc", DIM = "#a08e6a";
+/* UI shades reuse the same 18 */
+const PANEL = PIT2, PANEL2 = PIT1, BORDER = GOLD2;
+
+/* ---- Layout bands -------------------------------------------------------- */
+const TOPBAR = 34, BOTBAR = 48;
+const BOT_Y  = H - BOTBAR;
+
+/* ==========================================================================
+   1. BONE PART VOCABULARY  (unit space; midline y = 19, drawn at scale 1..4)
+   colour codes: 0 = dark socket, 1 = light bone, 2 = shaded bone
+   ========================================================================== */
+const PARTDEF = {
+  skull:  { w:9,  h:6,  r:[[0,0,7,6,1],[7,2,2,2,1],[2,1,2,1,0],[2,4,2,1,0],[5,2,2,2,2]] },
+  jaw:    { w:8,  h:3,  r:[[0,0,8,1,1],[0,2,8,1,1],[0,0,2,3,1],[3,0,1,3,2]] },
+  neck:   { w:9,  h:4,  r:[[0,1,2,2,1],[3,0,2,4,1],[6,0,3,4,1],[2,2,1,1,2],[5,2,1,1,2]] },
+  ribs:   { w:12, h:10, r:[[0,4,12,2,1],
+                           [1,0,1,4,1],[4,0,1,4,1],[7,0,1,4,1],[10,0,1,4,1],
+                           [1,6,1,4,1],[4,6,1,4,1],[7,6,1,4,1],[10,6,1,4,1],
+                           [1,0,3,1,2],[7,0,3,1,2],[1,9,3,1,2],[7,9,3,1,2]] },
+  spine:  { w:11, h:4,  r:[[0,1,11,2,1],[1,0,1,4,2],[4,0,1,4,2],[7,0,1,4,2],[10,0,1,4,2]] },
+  pelvis: { w:7,  h:8,  r:[[0,0,7,2,1],[0,6,7,2,1],[2,2,3,4,1],[0,2,2,2,2],[5,2,2,2,2]] },
+  tail:   { w:12, h:4,  r:[[0,1,3,2,1],[3,1,3,2,1],[6,1,3,1,1],[9,1,3,1,2],[0,0,3,1,2]] },
+  leg:    { w:4,  h:10, r:[[1,0,3,4,1],[1,4,2,3,1],[0,7,4,2,1],[0,9,4,1,2]] },
+  arm:    { w:3,  h:7,  r:[[1,0,2,3,1],[1,3,1,3,1],[0,6,3,1,1]] },
+  wing:   { w:6,  h:14, r:[[2,0,2,4,1],[2,4,2,3,1],[0,7,6,1,1],
+                           [1,8,1,6,1],[3,8,1,6,1],[5,8,1,5,2]] },
+  flipper:{ w:5,  h:9,  r:[[1,0,3,3,1],[1,3,3,3,1],[0,6,5,3,1],[0,8,5,1,2]] },
+  fin:    { w:7,  h:8,  r:[[0,3,3,2,1],[3,0,2,8,1],[5,1,2,2,1],[5,5,2,2,1]] },
+  plate:  { w:5,  h:6,  r:[[1,3,3,3,1],[2,1,1,2,1],[0,4,5,2,2]] },
+  horn:   { w:6,  h:3,  r:[[0,1,2,1,1],[2,1,2,1,1],[4,0,2,2,1]] },
+  claw:   { w:4,  h:4,  r:[[0,1,3,2,1],[3,0,1,2,1],[3,2,1,2,2]] },
+  shell:  { w:14, h:10, r:[[1,1,12,8,1],[0,3,1,4,1],[13,3,1,4,1],
+                           [3,3,3,2,2],[8,3,3,2,2],[3,6,8,1,2]] },
+  tusk:   { w:8,  h:6,  r:[[2,0,6,1,1],[0,0,2,1,1],[2,5,6,1,1],[0,5,2,1,1]] },
+  frill:  { w:8,  h:12, r:[[0,0,8,12,1],[2,2,2,3,0],[2,7,2,3,0],[5,1,2,2,0],[5,9,2,2,0]] },
+  beak:   { w:6,  h:5,  r:[[0,0,4,5,1],[4,1,2,3,1],[1,2,2,1,2]] },
+};
+const PART_LABEL = {
+  skull:"SKULL", jaw:"JAW", neck:"NECK", ribs:"RIBS", spine:"SPINE",
+  pelvis:"PELVIS", tail:"TAIL", leg:"LEG", arm:"ARM", wing:"WING",
+  flipper:"FLIPPER", fin:"FIN", plate:"PLATE", horn:"HORN", claw:"CLAW",
+  shell:"SHELL", tusk:"TUSKS", frill:"FRILL", beak:"BEAK",
+};
+function p(t, x, y, fh, fv) { return { t, x, y, fh: fh ? 1 : 0, fv: fv ? 1 : 0 }; }
+
+/* ---- Body-plan templates (top-down "fossil laid out on a slab") --------- */
+function tQuad(o) {
+  o = o || {};
+  const a = [p("skull", 2, 16)];
+  if (o.horns) { a.push(p("horn", 1, 12)); a.push(p("horn", 1, 23)); }
+  if (o.frill) a.push(p("frill", 11, 13));
+  if (o.tusks) a.push(p("tusk", 0, 22));
+  if (o.jaw)   a.push(p("jaw", 3, 29));
+  const hasNeck = o.neck !== false;
+  const nx = o.frill ? 20 : 12;
+  if (hasNeck) a.push(p("neck", nx, 17));
+  const rx = hasNeck ? nx + 10 : 12;
+  a.push(p("ribs", rx, 14));
+  a.push(p("pelvis", rx + 13, 15));
+  if (o.tail !== false) a.push(p("tail", rx + 21, 17));
+  a.push(p("leg", rx + 1, 3, 0, 1), p("leg", rx + 1, 25));
+  if (o.legs4) a.push(p("leg", rx + 14, 3, 0, 1), p("leg", rx + 14, 25));
+  if (o.plates) a.push(p("plate", rx + 7, 6), p("plate", rx + 7, 26, 0, 1));
+  return a;
+}
+function tBiped(o) {
+  o = o || {};
+  const a = [p("skull", 2, 16)];
+  if (o.horns) { a.push(p("horn", 1, 12)); a.push(p("horn", 1, 23)); }
+  if (o.frill) a.push(p("frill", 11, 13));
+  if (o.jaw)   a.push(p("jaw", 3, 29));
+  const hasNeck = o.neck !== false;
+  const nx = o.frill ? 20 : 12;
+  if (hasNeck) a.push(p("neck", nx, 17));
+  const rx = hasNeck ? nx + 10 : 12;
+  a.push(p("ribs", rx, 14));
+  a.push(p("pelvis", rx + 14, 15));
+  if (o.tail !== false) a.push(p("tail", rx + 22, 17));
+  if (o.arms) a.push(p("arm", rx + 3, 6, 0, 1), p("arm", rx + 3, 26));
+  a.push(p("leg", rx + 15, 2, 0, 1), p("leg", rx + 15, 25));
+  if (o.claws) a.push(p("claw", rx + 3, 1, 0, 1), p("claw", rx + 3, 33));
+  return a;
+}
+function tMarine(o) {
+  o = o || {};
+  const a = [p("skull", 2, 16)];
+  if (o.jaw) a.push(p("jaw", 3, 25));
+  const hasNeck = o.neck !== false;
+  if (hasNeck) a.push(p("neck", 12, 17));
+  const rx = hasNeck ? 22 : 12;
+  a.push(p("ribs", rx, 14));
+  a.push(p("spine", rx + 13, 17));
+  a.push(p("tail", rx + 24, 17));
+  if (o.fin) a.push(p("fin", rx + 35, 15));
+  a.push(p("flipper", rx + 3, 4, 0, 1), p("flipper", rx + 3, 25));
+  if (o.flip4) a.push(p("flipper", rx + 14, 4, 0, 1), p("flipper", rx + 14, 25));
+  return a;
+}
+function tFlyer(o) {
+  o = o || {};
+  const a = [];
+  if (o.beak) a.push(p("beak", 0, 17));
+  a.push(p("skull", 6, 16));
+  if (o.jaw) a.push(p("jaw", 7, 25));
+  a.push(p("neck", 16, 17));
+  const rx = 26;
+  a.push(p("ribs", rx, 14));
+  a.push(p("pelvis", rx + 13, 15));
+  if (o.tail !== false) a.push(p("tail", rx + 21, 17));
+  a.push(p("wing", rx + 2, 0, 0, 1), p("wing", rx + 2, 25));
+  if (o.legs !== false) a.push(p("leg", rx + 14, 3, 0, 1), p("leg", rx + 14, 25));
+  return a;
+}
+function tShell(o) {
+  o = o || {};
+  const a = [p("skull", 2, 16)];
+  if (o.jaw) a.push(p("jaw", 3, 25));
+  a.push(p("neck", 12, 17));
+  a.push(p("shell", 22, 14));
+  if (o.tail !== false) a.push(p("tail", 37, 17));
+  a.push(p("leg", 23, 3, 0, 1), p("leg", 23, 25));
+  a.push(p("leg", 32, 3, 0, 1), p("leg", 32, 25));
+  if (o.plates) a.push(p("plate", 27, 6), p("plate", 27, 26, 0, 1));
+  return a;
+}
+
+/* ==========================================================================
+   2. THE 25 SPECIMENS  (site index, value, parts)
+   ========================================================================== */
+const SKELS = [
+  /* --- SITE 0 : SUNNY WASH --- */
+  { n:"DUSTHOPPER",  s:0, val:30,  parts:tBiped({ neck:false }) },
+  { n:"SANDCREEP",   s:0, val:40,  parts:tQuad({}) },
+  { n:"RIVERTOOTH",  s:0, val:45,  parts:tMarine({ neck:false, jaw:true }) },
+  /* --- SITE 1 : RED GULCH --- */
+  { n:"GULCHRUNNER", s:1, val:80,  parts:tBiped({ jaw:true }) },
+  { n:"HORNBACK",    s:1, val:95,  parts:tQuad({ neck:false, horns:true }) },
+  { n:"REDWING",     s:1, val:90,  parts:tFlyer({ beak:true, legs:false }) },
+  { n:"STONESHELL",  s:1, val:85,  parts:tShell({}) },
+  /* --- SITE 2 : BONE MESA --- */
+  { n:"MESACLAW",    s:2, val:150, parts:tBiped({ arms:true }) },
+  { n:"PLATEBACK",   s:2, val:170, parts:tQuad({ neck:false, legs4:true, plates:true }) },
+  { n:"LONGSTRIDE",  s:2, val:180, parts:tQuad({ jaw:true, legs4:true }) },
+  { n:"SKYGLIDER",   s:2, val:160, parts:tFlyer({ beak:true }) },
+  /* --- SITE 3 : CLAY BASIN --- */
+  { n:"MUDWADER",    s:3, val:280, parts:tMarine({ jaw:true, flip4:true }) },
+  { n:"TUSKER",      s:3, val:300, parts:tQuad({ tusks:true, legs4:true }) },
+  { n:"SILTSERPENT", s:3, val:290, parts:tMarine({ jaw:true, fin:true }) },
+  { n:"CRESTHEAD",   s:3, val:320, parts:tBiped({ frill:true, arms:true }) },
+  /* --- SITE 4 : SLATE RIDGE --- */
+  { n:"RIDGETOOTH",  s:4, val:480, parts:tBiped({ jaw:true, claws:true }) },
+  { n:"SLATEDRAKE",  s:4, val:520, parts:tFlyer({ jaw:true }) },
+  { n:"ARMORTAIL",   s:4, val:500, parts:tShell({ plates:true }) },
+  { n:"DEEPLURKER",  s:4, val:540, parts:tMarine({ flip4:true, fin:true }) },
+  { n:"SPIREHORN",   s:4, val:560, parts:tQuad({ horns:true, frill:true, legs4:true }) },
+  /* --- SITE 5 : GOLDEN CANYON --- */
+  { n:"CANYONKING",  s:5, val:900, parts:tQuad({ jaw:true, legs4:true, plates:true }) },
+  { n:"GOLDRAPTOR",  s:5, val:950, parts:tBiped({ jaw:true, arms:true, claws:true }) },
+  { n:"THUNDERJAW",  s:5, val:1000,parts:tBiped({ jaw:true, arms:true, horns:true }) },
+  { n:"SKYEMPEROR",  s:5, val:980, parts:tFlyer({ beak:true, jaw:true }) },
+  { n:"GRANDTITAN",  s:5, val:1200,parts:tQuad({ jaw:true, horns:true, legs4:true }) },
+];
+/* Precompute each specimen's bounding box in unit space (for centring). */
+for (const sk of SKELS) {
+  let x0 = 999, y0 = 999, x1 = -999, y1 = -999;
+  for (const q of sk.parts) {
+    const d = PARTDEF[q.t];
+    x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y);
+    x1 = Math.max(x1, q.x + d.w); y1 = Math.max(y1, q.y + d.h);
+  }
+  sk.box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/* ==========================================================================
+   3. SITES, TOOLS, RELICS
+   ========================================================================== */
+const SITES = [
+  { n:"SUNNY WASH",    w:18, h:13, cost:0,    mix:[0.80,0.20,0.00] },
+  { n:"RED GULCH",     w:19, h:14, cost:200,  mix:[0.55,0.38,0.07] },
+  { n:"BONE MESA",     w:20, h:14, cost:650,  mix:[0.40,0.42,0.18] },
+  { n:"CLAY BASIN",    w:20, h:15, cost:1600, mix:[0.28,0.44,0.28] },
+  { n:"SLATE RIDGE",   w:21, h:15, cost:3500, mix:[0.20,0.40,0.40] },
+  { n:"GOLDEN CANYON", w:22, h:16, cost:7500, mix:[0.14,0.34,0.52] },
+];
+const SOIL_NAME = ["LOOSE SAND", "PACKED CLAY", "HARD ROCK"];
+const SOIL_HARD = [1.0, 1.55, 2.3];
+const TOOL_NAME = ["BRUSH", "PICK", "DRILL"];
+const TOOL_DESC = ["BEST ON LOOSE SAND", "BEST ON PACKED CLAY", "BEST ON HARD ROCK"];
+const TOOL_BEST = [0, 1, 2];                 // toolIndex -> soil it excels at
+const TOOL_POW  = [0, 0.85, 1.35, 2.10];     // indexed by owned level
+const TOOL_COST = [[0, 150, 420], [0, 190, 520], [280, 420, 900]]; // cost to reach lvl 1/2/3
+const SCANNER_COST = 1200;
+const WRONG_TOOL = 0.40;                     // wrong tool still works, just slower
+const INCOME_RATE = 0.015;                   // coins per second per point of appeal
+
+const RELICS = [
+  { n:"POT SHARD",   v:4 },  { n:"AMBER BEAD",  v:7 },
+  { n:"FLINT BLADE", v:6 },  { n:"SHELL COIN",  v:9 },
+  { n:"GOLD FLAKE",  v:14 }, { n:"FOSSIL LEAF", v:11 },
+  { n:"CLAY BEAD",   v:5 },  { n:"BRONZE PIN",  v:8 },
+];
+
+/* ---- Museum layout ------------------------------------------------------ */
+const MW = 22, MH = 18;
+const PEDS = [];
+for (let r = 0; r < 5; r++) for (let c = 0; c < 6; c++) PEDS.push({ x: 3 + c * 3, y: 2 + r * 3 });
+const OBJ = {                                 // "tx,ty" -> object kind
+  "3,16":"bench", "4,16":"bench", "13,16":"log", "18,16":"shop",
+  "10,17":"door", "11,17":"door",
+};
+const MUS_SPAWN = { x: 10 * TS + 16, y: 16 * TS + 30 };
+
+/* ==========================================================================
+   4. PERSISTENT STATE + deep merge
+   ========================================================================== */
+function isObj(v) { return v && typeof v === "object" && !Array.isArray(v); }
+function clone(v) { return (v && typeof v === "object") ? JSON.parse(JSON.stringify(v)) : v; }
+function merge(def, saved) {
+  if (Array.isArray(def)) {
+    if (!Array.isArray(saved)) return clone(def);
+    const n = Math.max(def.length, saved.length), out = [];
+    for (let i = 0; i < n; i++) {
+      out.push(i < def.length ? merge(def[i], saved[i]) : clone(saved[i]));
+    }
+    return out;
+  }
+  if (isObj(def)) {
+    const out = {};
+    for (const k in def) out[k] = merge(def[k], isObj(saved) ? saved[k] : undefined);
+    if (isObj(saved)) for (const k in saved) if (!(k in out)) out[k] = clone(saved[k]);
+    return out;
+  }
+  return (saved === undefined || saved === null) ? clone(def) : saved;
+}
+function defaults() {
+  return {
+    v: 1,
+    money: 0,
+    acc: 0,                                   // fractional ticket money
+    tool: 0,
+    tools: [1, 1, 0],                         // owned level per tool (0 = not owned)
+    scanner: 0,
+    site: 0,
+    unlocked: [1, 0, 0, 0, 0, 0],
+    where: "dig",                             // last world screen
+    screen: "dig",
+    pos: {
+      dig: { x: 0, y: 0, d: 0, s: -1 },       // s = -1 forces a respawn on boot
+      mus: { x: MUS_SPAWN.x, y: MUS_SPAWN.y, d: 1 },
+    },
+    sites: SITES.map(() => ({ gen: 0, layer: 0, dugN: 0, dug: {}, prog: {}, buried: [] })),
+    skels: SKELS.map((s) => ({
+      f: s.parts.map(() => 0),                // fragment found
+      p: s.parts.map(() => 0),                // fragment snapped into the skeleton
+      done: 0, ped: -1,
+    })),
+    tut: { on: 1, step: 0, seen: 0, tx: -1, ty: -1 },
+    asm: 0, logSel: 0, logPage: 0, pickPed: -1, pickPage: 0,
+  };
+}
+let state = merge(defaults(), GG.load(SLUG, null));
+
+/* ---- Saving: throttled during continuous input, immediate on events ----- */
+let lastSave = 0, dirty = 0;                  // dirty: 0 none, 1 low (income), 2 high
+function saveNow() { GG.save(SLUG, state); lastSave = performance.now(); dirty = 0; }
+function touch(hi) { const d = hi ? 2 : 1; if (d > dirty) dirty = d; }
+function saveTick(now) {
+  if (!dirty) return;
+  if (now - lastSave >= (dirty === 2 ? 300 : 2500)) saveNow();
+}
+window.addEventListener("pagehide", saveNow);
+window.addEventListener("blur", saveNow);
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
+
+/* ==========================================================================
+   5. BOOT FIX-UPS
+   ========================================================================== */
+const SCREENS = ["dig", "museum", "asm", "log", "shop", "sites", "help", "tutend", "pick"];
+if (SCREENS.indexOf(state.screen) < 0) state.screen = state.where === "museum" ? "museum" : "dig";
+if (state.where !== "museum") state.where = "dig";
+state.site = Math.max(0, Math.min(SITES.length - 1, state.site | 0));
+if (!state.unlocked[state.site]) state.site = 0;
+if (state.tools[state.tool] <= 0) state.tool = state.tools.findIndex((l) => l > 0);
+if (state.tool < 0) { state.tool = 0; state.tools[0] = 1; }
+for (const st of state.sites) st.dugN = Object.keys(st.dug).length;
+
+function digSpawn() {
+  const S = SITES[state.site];
+  state.pos.dig.x = 2 * TS + 16;
+  state.pos.dig.y = Math.floor(S.h / 2) * TS + TS - 4;
+  state.pos.dig.d = 3;
+  state.pos.dig.s = state.site;
+}
+if (state.pos.dig.s !== state.site) digSpawn();
+
+/* ==========================================================================
+   6. RUNTIME (never persisted)
+   ========================================================================== */
+const keys = {};
+const mouse = { x: 0, y: 0, down: false, downInWorld: false };
+let hotspots = [];
+let toasts = [];          // {txt, col, t}
+let dust = [];            // {x,y,vx,vy,life,c}
+let visitors = [];        // museum ambience
+let anim = 0;             // walk-cycle timer
+let wasDigging = false, lastTileKey = "";
+let drag = null;          // {part, x, y} while dragging a fragment in assembly
+let camX = 0, camY = 0;
+let visitorTimer = 0;
+
+function toast(txt, col) {
+  toasts.unshift({ txt: String(txt).toUpperCase(), col: col || TXT, t: 2.6 });
+  if (toasts.length > 3) toasts.length = 3;
+}
+
+/* ==========================================================================
+   7. HELPERS
+   ========================================================================== */
+function h32(n) {
+  n |= 0;
+  n = Math.imul(n ^ (n >>> 15), 0x2c1b3c6d); n ^= n >>> 12;
+  n = Math.imul(n, 0x297a2d39); n ^= n >>> 15;
+  return (n >>> 0) / 4294967296;
+}
+function soilAt(si, layer, x, y) {
+  const base = si * 7919 + layer * 104729;
+  const a = h32(base + ((x / 3) | 0) * 131 + ((y / 3) | 0) * 977);
+  const b = h32(base + x * 31 + y * 601 + 55);
+  const v = a * 0.65 + b * 0.35;
+  const m = SITES[si].mix;
+  if (v < m[0]) return 0;
+  if (v < m[0] + m[1]) return 1;
+  return 2;
+}
+function idxOf(x, y) { return y * SITES[state.site].w + x; }
+function inSite(x, y) {
+  const S = SITES[state.site];
+  return x >= 1 && y >= 1 && x <= S.w - 2 && y <= S.h - 2;
+}
+function digRate(soil) {
+  const lvl = state.tools[state.tool] | 0;
+  const pow = TOOL_POW[lvl] || 0.5;
+  const match = (TOOL_BEST[state.tool] === soil) ? 1 : WRONG_TOOL;
+  return pow * match / SOIL_HARD[soil];
+}
+function appeal() {
+  let a = 0;
+  for (let i = 0; i < SKELS.length; i++) if (state.skels[i].ped >= 0) a += SKELS[i].val;
+  return a;
+}
+function fragsHeld() {
+  let n = 0;
+  for (let i = 0; i < SKELS.length; i++) {
+    const s = state.skels[i];
+    for (let j = 0; j < s.f.length; j++) if (s.f[j] && !s.p[j]) n++;
+  }
+  return n;
+}
+function siteFragsLeft(si) {
+  let n = 0;
+  for (let i = 0; i < SKELS.length; i++) {
+    if (SKELS[i].s !== si) continue;
+    const s = state.skels[i];
+    for (let j = 0; j < s.f.length; j++) if (!s.f[j]) n++;
+  }
+  return n;
+}
+function siteDone(si) {
+  let d = 0, t = 0;
+  for (let i = 0; i < SKELS.length; i++) {
+    if (SKELS[i].s !== si) continue;
+    t++; if (state.skels[i].done) d++;
+  }
+  return [d, t];
+}
+
+/* ==========================================================================
+   8. SITE GENERATION / BURIAL
+   ========================================================================== */
+function scatter(si) {
+  const S = SITES[si], st = state.sites[si];
+  const free = [];
+  for (let y = 1; y <= S.h - 2; y++) {
+    for (let x = 1; x <= S.w - 2; x++) {
+      const i = y * S.w + x;
+      if (!st.dug[i]) free.push(i);
+    }
+  }
+  // Fisher-Yates on the free tiles.
+  for (let i = free.length - 1; i > 0; i--) {
+    const j = (Math.random() * (i + 1)) | 0;
+    const t = free[i]; free[i] = free[j]; free[j] = t;
+  }
+  const out = [];
+  let k = 0;
+  // Unfound fragments of every specimen belonging to this site.
+  for (let s = 0; s < SKELS.length && k < free.length; s++) {
+    if (SKELS[s].s !== si) continue;
+    const rec = state.skels[s];
+    for (let q = 0; q < rec.f.length && k < free.length; q++) {
+      if (rec.f[q]) continue;
+      out.push([free[k++], 0, s, q]);
+    }
+  }
+  // Relics keep every dig rewarding and pay for the early upgrades.
+  const relics = Math.min(free.length - k, Math.floor(free.length * 0.20));
+  for (let i = 0; i < relics; i++) {
+    out.push([free[k++], 1, (Math.random() * RELICS.length) | 0, 0]);
+  }
+  st.buried = out;
+}
+function ensureSite(si) {
+  const st = state.sites[si];
+  if (!st.gen) {
+    st.gen = 1; st.layer = 0; st.dug = {}; st.prog = {}; st.dugN = 0;
+    scatter(si);
+    if (si === 0 && state.tut.on && state.tut.tx < 0) {
+      // The tutorial flag always hides a real fragment, right beside the spawn.
+      const S = SITES[0];
+      const tx = 4, ty = Math.floor(S.h / 2);
+      state.tut.tx = tx; state.tut.ty = ty;
+      const target = ty * S.w + tx;
+      const frag = st.buried.find((b) => b[1] === 0);
+      const occupant = st.buried.find((b) => b[0] === target);
+      if (frag) {
+        if (occupant && occupant !== frag) occupant[0] = frag[0];
+        frag[0] = target;
+      }
+    }
+    saveNow();
+  }
+}
+function newLayer(si) {
+  const st = state.sites[si];
+  st.layer++; st.dug = {}; st.prog = {}; st.dugN = 0;
+  scatter(si);
+  toast("FRESH SOIL LAYER UNCOVERED", GOLD1);
+}
+
+/* ==========================================================================
+   9. DIGGING
+   ========================================================================== */
+function completeTile(idx, tx, ty) {
+  const si = state.site, S = SITES[si], st = state.sites[si];
+  st.dug[idx] = 1; st.dugN++;
+  delete st.prog[idx];
+  for (let i = 0; i < st.buried.length; i++) {
+    if (st.buried[i][0] !== idx) continue;
+    const b = st.buried.splice(i, 1)[0];
+    if (b[1] === 0) {
+      const sk = SKELS[b[2]], rec = state.skels[b[2]];
+      rec.f[b[3]] = 1;
+      let got = 0; for (const f of rec.f) if (f) got++;
+      toast(sk.n + " " + PART_LABEL[sk.parts[b[3]].t] + "  " + got + "/" + rec.f.length, GOLD1);
+      if (state.tut.on && state.tut.step === 1) tutAdvance(1);
+    } else {
+      const r = RELICS[b[2] % RELICS.length];
+      const val = Math.round(r.v * (1 + si * 0.7));
+      state.money += val;
+      toast("+$" + val + "  " + r.n, BONE1);
+    }
+    break;
+  }
+  if (st.buried.length === 0) {
+    if (st.dugN >= (S.w - 2) * (S.h - 2)) newLayer(si);
+    else scatter(si);
+  } else if (st.dugN >= (S.w - 2) * (S.h - 2)) {
+    newLayer(si);
+  }
+  saveNow();
+}
+function facedTile() {
+  const P = state.pos.dig;
+  const tx = Math.floor(P.x / TS), ty = Math.floor((P.y - 4) / TS);
+  const dx = P.d === 2 ? -1 : P.d === 3 ? 1 : 0;
+  const dy = P.d === 1 ? -1 : P.d === 0 ? 1 : 0;
+  return { x: tx + dx, y: ty + dy };
+}
+function digHeld() { return !!keys["e"] || (mouse.down && mouse.downInWorld); }
+
+/* ==========================================================================
+   10. MOVEMENT
+   ========================================================================== */
+function movePlayer(dt, P, worldW, worldH, solid) {
+  let dx = 0, dy = 0;
+  if (keys["a"] || keys["arrowleft"]) dx -= 1;
+  if (keys["d"] || keys["arrowright"]) dx += 1;
+  if (keys["w"] || keys["arrowup"]) dy -= 1;
+  if (keys["s"] || keys["arrowdown"]) dy += 1;
+  if (dx && dy) { dx *= 0.7071; dy *= 0.7071; }
+  const moving = dx !== 0 || dy !== 0;
+  if (moving) {
+    if (Math.abs(dx) > Math.abs(dy)) P.d = dx < 0 ? 2 : 3;
+    else P.d = dy < 0 ? 1 : 0;
+    const sp = 82 * dt;
+    const hw = 6, hh = 9;
+    let nx = P.x + dx * sp;
+    if (!blocked(nx, P.y, hw, hh, worldW, worldH, solid)) P.x = nx;
+    let ny = P.y + dy * sp;
+    if (!blocked(P.x, ny, hw, hh, worldW, worldH, solid)) P.y = ny;
+    anim += dt * 9;
+    const k = Math.floor(P.x / TS) + "," + Math.floor(P.y / TS);
+    if (k !== lastTileKey) { lastTileKey = k; saveNow(); } else touch(true);
+  } else {
+    anim = 0;
+    if (lastTileKey !== "") { lastTileKey = ""; saveNow(); }
+  }
+  return moving;
+}
+function blocked(x, y, hw, hh, worldW, worldH, solid) {
+  if (x - hw < 2 || x + hw > worldW - 2 || y - hh < 2 || y > worldH - 2) return true;
+  const x0 = Math.floor((x - hw) / TS), x1 = Math.floor((x + hw) / TS);
+  const y0 = Math.floor((y - hh) / TS), y1 = Math.floor((y - 1) / TS);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    if (solid(tx, ty)) return true;
+  }
+  return false;
+}
+function digSolid(tx, ty) {
+  const S = SITES[state.site];
+  return tx < 1 || ty < 1 || tx > S.w - 2 || ty > S.h - 2;
+}
+function musSolid(tx, ty) {
+  if (tx < 1 || ty < 1 || tx > MW - 2) return true;
+  if (ty > MH - 2) return !(OBJ[tx + "," + ty] === "door");
+  const o = OBJ[tx + "," + ty];
+  if (o && o !== "door") return true;
+  for (const q of PEDS) if (q.x === tx && q.y === ty) return true;
+  return false;
+}
+function pedAt(tx, ty) { for (let i = 0; i < PEDS.length; i++) if (PEDS[i].x === tx && PEDS[i].y === ty) return i; return -1; }
+
+/* ==========================================================================
+   11. NAVIGATION
+   ========================================================================== */
+function go(s) {
+  if (s === "dig") { ensureSite(state.site); state.where = "dig"; }
+  if (s === "museum") state.where = "museum";
+  state.screen = s;
+  drag = null;
+  saveNow();
+}
+function back() {
+  if (state.screen === "dig" || state.screen === "museum") return false;
+  go(state.where);
+  return true;
+}
+function travelTo(si) {
+  if (!state.unlocked[si]) return;
+  if (si !== state.site) { state.site = si; digSpawn(); }
+  ensureSite(si);
+  go("dig");
+  toast("ARRIVED AT " + SITES[si].n, GOLD1);
+}
+/* Skeletons that can currently be worked on at the bench. */
+function asmCandidates() {
+  const out = [];
+  for (let i = 0; i < SKELS.length; i++) {
+    const r = state.skels[i];
+    if (r.done) continue;
+    if (r.f.some((v) => v)) out.push(i);
+  }
+  return out;
+}
+function asmIndex() {
+  const c = asmCandidates();
+  if (!c.length) return -1;
+  let i = c.indexOf(state.asm);
+  if (i < 0) { state.asm = c[0]; i = 0; }
+  return i;
+}
+
+/* ==========================================================================
+   12. TUTORIAL  (guided, skippable, replayable)
+   ========================================================================== */
+const TUT_LINES = [
+  "WALK TO THE FLAG WITH W A S D",
+  "FACE THE FLAG AND HOLD E TO DIG",
+  "PRESS TAB TO SWAP YOUR TOOL",
+  "PRESS M TO GO BACK TO THE MUSEUM",
+  "STAND AT THE WORKBENCH, PRESS E",
+  "DRAG A BONE ONTO ITS GLOWING SLOT",
+];
+function tutAdvance(from) {
+  if (!state.tut.on || state.tut.step !== from) return;
+  state.tut.step++;
+  if (state.tut.step >= TUT_LINES.length) {
+    state.tut.on = 0; state.tut.seen = 1;
+    go("tutend");
+  }
+  saveNow();
+}
+function tutSkip() {
+  if (!state.tut.on) return;
+  state.tut.on = 0; state.tut.seen = 1;
+  toast("TUTORIAL SKIPPED - PRESS H FOR HELP", GOLD1);
+  saveNow();
+}
+function tutRestart() {
+  state.tut.on = 1; state.tut.step = 0;
+  ensureSite(0);
+  if (state.tut.tx < 0) { state.tut.tx = 4; state.tut.ty = Math.floor(SITES[0].h / 2); }
+  if (state.site !== 0) { state.site = 0; digSpawn(); }
+  go("dig");
+  toast("TUTORIAL RESTARTED", GOLD1);
+}
+
+/* ==========================================================================
+   13. INPUT
+   ========================================================================== */
+function toCanvas(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+}
+function hitTest(m) {
+  for (let i = hotspots.length - 1; i >= 0; i--) {
+    const h = hotspots[i];
+    if (m.x >= h.x && m.x <= h.x + h.w && m.y >= h.y && m.y <= h.y + h.h) { h.fn(); return true; }
+  }
+  return false;
+}
+cv.addEventListener("mousemove", (e) => { const m = toCanvas(e); mouse.x = m.x; mouse.y = m.y; });
+cv.addEventListener("mousedown", (e) => {
+  const m = toCanvas(e); mouse.x = m.x; mouse.y = m.y; mouse.down = true;
+  e.preventDefault();
+  if (hitTest(m)) { mouse.downInWorld = false; return; }
+  if (state.screen === "dig") {
+    mouse.downInWorld = m.y > TOPBAR && m.y < BOT_Y;
+    if (mouse.downInWorld) faceTowards(m);
+  } else mouse.downInWorld = false;
+});
+window.addEventListener("mousemove", (e) => {
+  if (!drag) return;
+  const m = toCanvas(e); mouse.x = m.x; mouse.y = m.y;
+});
+window.addEventListener("mouseup", () => {
+  mouse.down = false; mouse.downInWorld = false;
+  if (drag) asmDrop();
+  if (wasDigging) { wasDigging = false; saveNow(); }
+});
+function faceTowards(m) {
+  const P = state.pos.dig;
+  const wx = m.x + camX, wy = m.y + camY;
+  const dx = wx - P.x, dy = wy - (P.y - 8);
+  if (Math.abs(dx) > Math.abs(dy)) P.d = dx < 0 ? 2 : 3;
+  else P.d = dy < 0 ? 1 : 0;
+}
+window.addEventListener("keydown", (e) => {
+  const raw = e.key;
+  const k = raw.length === 1 ? raw.toLowerCase() : raw.toLowerCase();
+  keys[k] = true;
+  if (["tab", " ", "arrowup", "arrowdown", "arrowleft", "arrowright"].indexOf(k) >= 0) e.preventDefault();
+  if (e.repeat) return;
+  if (k === "escape") {
+    if (state.screen === "tutend") { go(state.where); return; }
+    if (back()) return;
+    tutSkip(); return;
+  }
+  if (k === "h") { go(state.screen === "help" ? state.where : "help"); return; }
+  if (state.screen === "tutend") { go(state.where); return; }
+  if (k === "tab") {
+    const owned = [];
+    for (let i = 0; i < 3; i++) if (state.tools[i] > 0) owned.push(i);
+    if (owned.length > 1) {
+      state.tool = owned[(owned.indexOf(state.tool) + 1) % owned.length];
+      toast("TOOL: " + TOOL_NAME[state.tool], GOLD1);
+      if (state.tut.on && state.tut.step === 2) tutAdvance(2);
+      saveNow();
+    }
+    return;
+  }
+  if (k === "1" || k === "2" || k === "3") {
+    const i = +k - 1;
+    if (state.tools[i] > 0 && state.tool !== i) {
+      state.tool = i; toast("TOOL: " + TOOL_NAME[i], GOLD1);
+      if (state.tut.on && state.tut.step === 2) tutAdvance(2);
+      saveNow();
+    }
+    return;
+  }
+  if (k === "m") {
+    if (state.screen !== "museum") { go("museum"); if (state.tut.on && state.tut.step === 3) tutAdvance(3); }
+    return;
+  }
+  if (k === "t") { go(state.screen === "sites" ? state.where : "sites"); return; }
+  if (k === "b") { go(state.screen === "asm" ? state.where : "asm"); return; }
+  if (k === "l") { go(state.screen === "log" ? state.where : "log"); return; }
+  if (k === "p") { go(state.screen === "shop" ? state.where : "shop"); return; }
+  if (k === "e") { if (state.screen === "museum") museumUse(); return; }
+  if (state.screen === "asm") {
+    const ci = asmIndex();
+    if (ci >= 0) {
+      const c = asmCandidates();
+      if (k === "arrowleft" || k === "q") { state.asm = c[(ci - 1 + c.length) % c.length]; saveNow(); }
+      if (k === "arrowright" || k === "r") { state.asm = c[(ci + 1) % c.length]; saveNow(); }
+      if (k === "enter") asmPlaceFirst();
+    }
+  }
+  if (state.screen === "log") {
+    if (k === "arrowup") { state.logSel = (state.logSel + SKELS.length - 1) % SKELS.length; state.logPage = Math.floor(state.logSel / 8); saveNow(); }
+    if (k === "arrowdown") { state.logSel = (state.logSel + 1) % SKELS.length; state.logPage = Math.floor(state.logSel / 8); saveNow(); }
+  }
+});
+window.addEventListener("keyup", (e) => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key.toLowerCase();
+  keys[k] = false;
+  if (k === "e" && wasDigging) { wasDigging = false; saveNow(); }
+});
+window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+/* ---- Museum "use" ------------------------------------------------------- */
+function museumUse() {
+  const P = state.pos.mus;
+  const tx = Math.floor(P.x / TS), ty = Math.floor((P.y - 4) / TS);
+  const dx = P.d === 2 ? -1 : P.d === 3 ? 1 : 0;
+  const dy = P.d === 1 ? -1 : P.d === 0 ? 1 : 0;
+  const cands = [[tx + dx, ty + dy], [tx, ty], [tx, ty + 1], [tx, ty - 1], [tx - 1, ty], [tx + 1, ty]];
+  for (const c of cands) {
+    const o = OBJ[c[0] + "," + c[1]];
+    if (o === "bench") { go("asm"); if (state.tut.on && state.tut.step === 4) tutAdvance(4); return; }
+    if (o === "log") { go("log"); return; }
+    if (o === "shop") { go("shop"); return; }
+    if (o === "door") { go("sites"); return; }
+    const pi = pedAt(c[0], c[1]);
+    if (pi >= 0) {
+      const occ = SKELS.findIndex((s, i) => state.skels[i].ped === pi);
+      if (occ >= 0) { toast(SKELS[occ].n + "  $" + SKELS[occ].val + " APPEAL", GOLD1); return; }
+      state.pickPed = pi; state.pickPage = 0; go("pick"); return;
+    }
+  }
+  toast("NOTHING HERE TO USE", DIM);
+}
+
+/* ==========================================================================
+   14. ASSEMBLY
+   ========================================================================== */
+const ASM_BX = 12, ASM_BY = 58, ASM_BW = 488, ASM_BH = 220, ASM_S = 4;
+function asmOrigin(sk) {
+  return {
+    x: Math.round(ASM_BX + (ASM_BW - sk.box.w * ASM_S) / 2 - sk.box.x * ASM_S),
+    y: Math.round(ASM_BY + (ASM_BH - sk.box.h * ASM_S) / 2 - sk.box.y * ASM_S),
+  };
+}
+function socketCenter(sk, q) {
+  const o = asmOrigin(sk), d = PARTDEF[q.t];
+  return { x: o.x + (q.x + d.w / 2) * ASM_S, y: o.y + (q.y + d.h / 2) * ASM_S };
+}
+function trayList(i) {
+  const r = state.skels[i], out = [];
+  for (let j = 0; j < r.f.length; j++) if (r.f[j] && !r.p[j]) out.push(j);
+  return out;
+}
+function placePart(i, j) {
+  const r = state.skels[i];
+  if (!r.f[j] || r.p[j]) return;
+  r.p[j] = 1;
+  toast(PART_LABEL[SKELS[i].parts[j].t] + " SNAPPED INTO PLACE", BONE1);
+  if (state.tut.on && state.tut.step === 5) tutAdvance(5);
+  if (r.p.every((v) => v)) {
+    r.done = 1;
+    const grant = Math.round(SKELS[i].val / 2);
+    state.money += grant;
+    toast(SKELS[i].n + " COMPLETE!  +$" + grant, GOLD1);
+    toast("DISPLAY IT ON A MUSEUM PEDESTAL", TXT);
+  }
+  saveNow();
+}
+function asmPlaceFirst() {
+  const i = state.asm, list = trayList(i);
+  if (list.length) placePart(i, list[0]);
+}
+function asmDrop() {
+  const d = drag; drag = null;
+  if (!d) return;
+  const sk = SKELS[d.sk];
+  const c = socketCenter(sk, sk.parts[d.j]);
+  const dist = Math.hypot(mouse.x - c.x, mouse.y - c.y);
+  if (dist < 26) placePart(d.sk, d.j);
+  else toast("NOT QUITE - TRY THE GLOWING SLOT", DIM);
+}
+
+/* ==========================================================================
+   15. DRAW HELPERS
+   ========================================================================== */
+function frame(x, y, w, h, c) {
+  PX.px(ctx, x, y, w, 2, c); PX.px(ctx, x, y + h - 2, w, 2, c);
+  PX.px(ctx, x, y, 2, h, c); PX.px(ctx, x + w - 2, y, 2, h, c);
+}
+function panel(x, y, w, h, fill, bord) {
+  PX.px(ctx, x, y, w, h, fill || PANEL);
+  frame(x, y, w, h, bord || BORDER);
+}
+function hovering(x, y, w, h) {
+  return mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+}
+function uiBtn(x, y, w, h, label, on, fn) {
+  const hv = on && hovering(x, y, w, h);
+  PX.px(ctx, x, y, w, h, on ? (hv ? PANEL2 : PANEL) : PIT2);
+  frame(x, y, w, h, on ? (hv ? GOLD1 : BORDER) : PANEL2);
+  PX.textCentered(ctx, label, x + w / 2, y + Math.round((h - 14) / 2), 2, on ? (hv ? GOLD1 : TXT) : DIM);
+  if (on && fn) hotspots.push({ x, y, w, h, fn });
+}
+function title(txt) { PX.textCentered(ctx, txt, W / 2, 14, 3, GOLD1); }
+
+/* ---- Skeleton / part rendering ----------------------------------------- */
+function drawPart(q, ox, oy, s, override) {
+  const d = PARTDEF[q.t];
+  for (const r of d.r) {
+    let rx = q.fh ? d.w - r[0] - r[2] : r[0];
+    let ry = q.fv ? d.h - r[1] - r[3] : r[1];
+    const col = override || (r[4] === 1 ? BONE1 : r[4] === 2 ? BONE2 : PIT2);
+    PX.px(ctx, ox + (q.x + rx) * s, oy + (q.y + ry) * s, r[2] * s, r[3] * s, col);
+  }
+}
+function drawSkeleton(sk, cx, cy, s, mask, ghost) {
+  const ox = Math.round(cx - (sk.box.x + sk.box.w / 2) * s);
+  const oy = Math.round(cy - (sk.box.y + sk.box.h / 2) * s);
+  for (let j = 0; j < sk.parts.length; j++) {
+    const show = mask ? mask[j] : 1;
+    if (show) drawPart(sk.parts[j], ox, oy, s, ghost || null);
+    else if (ghost !== "none") drawPart(sk.parts[j], ox, oy, s, PIT1);
+  }
+}
+function partIcon(q, cx, cy, s, col) {
+  const d = PARTDEF[q.t];
+  const q2 = { t: q.t, x: 0, y: 0, fh: 0, fv: 0 };
+  drawPart(q2, Math.round(cx - d.w * s / 2), Math.round(cy - d.h * s / 2), s, col);
+}
+
+/* ---- Player + visitor sprites (flat, 4 directions, 3 walk frames) ------- */
+function walkFrame() { return [0, 1, 0, 2][Math.floor(anim) % 4]; }
+function drawPerson(x, y, dir, fr, shirt, hat) {
+  x = Math.round(x); y = Math.round(y);
+  const lo = fr === 1 ? 1 : 0, ro = fr === 2 ? 1 : 0;
+  // legs
+  PX.px(ctx, x - 5, y - 7 + lo, 4, 7 - lo, ROCK3);
+  PX.px(ctx, x + 1, y - 7 + ro, 4, 7 - ro, ROCK3);
+  PX.px(ctx, x - 5, y - 2 + lo, 4, 2, PIT2);
+  PX.px(ctx, x + 1, y - 2 + ro, 4, 2, PIT2);
+  // torso
+  PX.px(ctx, x - 6, y - 17, 12, 10, shirt);
+  PX.px(ctx, x - 6, y - 13, 12, 2, BONE2);
+  // arms
+  if (dir === 2) PX.px(ctx, x - 8, y - 16, 2, 7, shirt);
+  else if (dir === 3) PX.px(ctx, x + 6, y - 16, 2, 7, shirt);
+  else { PX.px(ctx, x - 8, y - 16 + ro, 2, 7, shirt); PX.px(ctx, x + 6, y - 16 + lo, 2, 7, shirt); }
+  // head
+  PX.px(ctx, x - 5, y - 24, 10, 7, SAND1);
+  if (dir === 0) { PX.px(ctx, x - 3, y - 21, 2, 2, PIT2); PX.px(ctx, x + 1, y - 21, 2, 2, PIT2); }
+  else if (dir === 2) PX.px(ctx, x - 4, y - 21, 2, 2, PIT2);
+  else if (dir === 3) PX.px(ctx, x + 2, y - 21, 2, 2, PIT2);
+  else PX.px(ctx, x - 5, y - 24, 10, 3, ROCK3);
+  // hat
+  if (hat) {
+    PX.px(ctx, x - 8, y - 26, 16, 2, hat);
+    PX.px(ctx, x - 5, y - 29, 10, 3, hat);
+  }
+}
+function drawTool(x, y, dir, t) {
+  const sx = dir === 2 ? x - 12 : dir === 3 ? x + 8 : x + 7;
+  const sy = y - 16;
+  if (t === 0) { PX.px(ctx, sx, sy, 4, 8, CLAY3); PX.px(ctx, sx, sy + 8, 4, 4, BONE1); }
+  else if (t === 1) { PX.px(ctx, sx + 1, sy, 2, 12, CLAY3); PX.px(ctx, sx - 3, sy, 10, 2, ROCK1); }
+  else { PX.px(ctx, sx, sy, 4, 7, GOLD2); PX.px(ctx, sx + 1, sy + 7, 2, 6, ROCK1); }
+}
+
+/* ==========================================================================
+   16. UPDATE
+   ========================================================================== */
+function update(dt) {
+  // Museum ticket income — accrues only while the tab is open, via rAF deltas.
+  const ap = appeal();
+  if (ap > 0) {
+    state.acc += ap * INCOME_RATE * dt;
+    if (state.acc >= 1) {
+      const gain = Math.floor(state.acc);
+      state.acc -= gain; state.money += gain; touch(false);
+    }
+  }
+  for (let i = toasts.length - 1; i >= 0; i--) { toasts[i].t -= dt; if (toasts[i].t <= 0) toasts.splice(i, 1); }
+  for (let i = dust.length - 1; i >= 0; i--) {
+    const d = dust[i];
+    d.x += d.vx * dt; d.y += d.vy * dt; d.vy += 160 * dt; d.life -= dt;
+    if (d.life <= 0) dust.splice(i, 1);
+  }
+  if (state.screen === "dig") updateDig(dt);
+  else if (state.screen === "museum") updateMuseum(dt);
+}
+function updateDig(dt) {
+  const S = SITES[state.site], st = state.sites[state.site];
+  const P = state.pos.dig;
+  movePlayer(dt, P, S.w * TS, S.h * TS, digSolid);
+  // tutorial: reaching the flag
+  if (state.tut.on && state.tut.step === 0 && state.tut.tx >= 0) {
+    const tx = Math.floor(P.x / TS), ty = Math.floor((P.y - 4) / TS);
+    if (Math.abs(tx - state.tut.tx) <= 1 && Math.abs(ty - state.tut.ty) <= 1) tutAdvance(0);
+  }
+  const t = facedTile();
+  const valid = inSite(t.x, t.y) && !st.dug[idxOf(t.x, t.y)];
+  const digging = valid && digHeld();
+  if (digging) {
+    const idx = idxOf(t.x, t.y);
+    const soil = soilAt(state.site, st.layer, t.x, t.y);
+    st.prog[idx] = (st.prog[idx] || 0) + digRate(soil) * dt;
+    if (Math.random() < dt * 26) {
+      const cols = [[SAND1, SAND3], [CLAY1, CLAY3], [ROCK1, ROCK3]][soil];
+      dust.push({
+        x: t.x * TS + 8 + Math.random() * 16, y: t.y * TS + 10 + Math.random() * 12,
+        vx: (Math.random() - 0.5) * 50, vy: -40 - Math.random() * 40,
+        life: 0.35 + Math.random() * 0.3, c: cols[(Math.random() * 2) | 0],
+      });
+    }
+    if (st.prog[idx] >= 1) completeTile(idx, t.x, t.y);
+    else touch(true);
+    wasDigging = true;
+  } else if (wasDigging) { wasDigging = false; saveNow(); }
+}
+function updateMuseum(dt) {
+  const P = state.pos.mus;
+  movePlayer(dt, P, MW * TS, MH * TS, musSolid);
+  // Ambient visitors: pure decoration, never persisted.
+  const ap = appeal();
+  const want = Math.min(7, Math.floor(ap / 90) + (ap > 0 ? 1 : 0));
+  visitorTimer -= dt;
+  if (visitors.length < want && visitorTimer <= 0) {
+    visitorTimer = 1.4;
+    const occ = PEDS.map((q, i) => i).filter((i) => SKELS.some((s, j) => state.skels[j].ped === i));
+    const target = occ.length ? PEDS[occ[(Math.random() * occ.length) | 0]] : PEDS[0];
+    visitors.push({
+      x: (10 + Math.random()) * TS, y: 17 * TS + 20, d: 1,
+      tx: target.x * TS + 16, ty: target.y * TS + 46,
+      wait: 4 + Math.random() * 6, phase: 0, anim: Math.random() * 4,
+      col: [CLAY1, ROCK1, GOLD2, BONE2, SAND3][(Math.random() * 5) | 0],
+    });
+  }
+  for (let i = visitors.length - 1; i >= 0; i--) {
+    const v = visitors[i];
+    let gx = v.tx, gy = v.ty;
+    if (v.phase === 2) { gx = 10.5 * TS; gy = 18 * TS; }
+    const dx = gx - v.x, dy = gy - v.y, dl = Math.hypot(dx, dy);
+    if (v.phase === 1) {
+      v.wait -= dt; v.anim = 0;
+      if (v.wait <= 0) v.phase = 2;
+    } else if (dl < 3) {
+      if (v.phase === 0) v.phase = 1;
+      else { visitors.splice(i, 1); continue; }
+    } else {
+      const sp = 40 * dt / dl;
+      v.x += dx * sp; v.y += dy * sp;
+      v.d = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 2 : 3) : (dy < 0 ? 1 : 0);
+      v.anim += dt * 8;
+    }
+    if (v.phase === 2 && v.y > 17.8 * TS) visitors.splice(i, 1);
+  }
+}
+
+/* ==========================================================================
+   17. RENDER — worlds
+   ========================================================================== */
+function camera(P, worldW, worldH) {
+  camX = worldW <= W ? Math.round((worldW - W) / 2) : Math.round(Math.max(0, Math.min(worldW - W, P.x - W / 2)));
+  camY = worldH <= H ? Math.round((worldH - H) / 2) : Math.round(Math.max(0, Math.min(worldH - H, P.y - 180)));
+}
+function drawDig() {
+  const S = SITES[state.site], st = state.sites[state.site], P = state.pos.dig;
+  camera(P, S.w * TS, S.h * TS);
+  PX.px(ctx, 0, 0, W, H, PIT2);
+  const x0 = Math.max(0, Math.floor(camX / TS)), x1 = Math.min(S.w - 1, Math.floor((camX + W) / TS));
+  const y0 = Math.max(0, Math.floor(camY / TS)), y1 = Math.min(S.h - 1, Math.floor((camY + H) / TS));
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const sx = tx * TS - camX, sy = ty * TS - camY;
+      if (tx === 0 || ty === 0 || tx === S.w - 1 || ty === S.h - 1) {
+        PX.px(ctx, sx, sy, TS, TS, ROCK3);
+        PX.px(ctx, sx + 4, sy + 4, 24, 10, ROCK2);
+        PX.px(ctx, sx + 8, sy + 18, 16, 8, ROCK1);
+        continue;
+      }
+      const idx = ty * S.w + tx;
+      const soil = soilAt(state.site, st.layer, tx, ty);
+      const base = [SAND2, CLAY2, ROCK2][soil];
+      const spDark = [SAND3, CLAY3, ROCK3][soil];
+      const spLite = [SAND1, CLAY1, ROCK1][soil];
+      PX.px(ctx, sx, sy, TS, TS, base);
+      const hh = h32(tx * 73856093 ^ ty * 19349663);
+      PX.px(ctx, sx + 3 + ((hh * 20) | 0), sy + 4 + ((hh * 17) | 0), 4, 4, spDark);
+      PX.px(ctx, sx + 18 - ((hh * 13) | 0), sy + 20 - ((hh * 11) | 0), 3, 3, spLite);
+      PX.px(ctx, sx + 24, sy + 6 + ((hh * 9) | 0), 3, 3, spDark);
+      PX.px(ctx, sx, sy, TS, 1, spDark);
+      PX.px(ctx, sx, sy, 1, TS, spDark);
+      if (st.dug[idx]) {
+        PX.px(ctx, sx + 2, sy + 2, TS - 4, TS - 4, PIT1);
+        PX.px(ctx, sx + 5, sy + 5, TS - 10, TS - 10, PIT2);
+        PX.px(ctx, sx + 10, sy + 10, 5, 4, PIT1);
+      } else {
+        const pr = st.prog[idx] || 0;
+        if (pr > 0.01) {
+          const sz = Math.round(4 + pr * 22);
+          PX.px(ctx, sx + ((TS - sz) >> 1), sy + ((TS - sz) >> 1), sz, sz, PIT1);
+          if (pr > 0.4) {
+            const s2 = Math.round(sz * 0.5);
+            PX.px(ctx, sx + ((TS - s2) >> 1), sy + ((TS - s2) >> 1), s2, s2, PIT2);
+          }
+        }
+        if (state.scanner) {
+          const b = st.buried.find((q) => q[0] === idx && q[1] === 0);
+          if (b) { PX.px(ctx, sx + 13, sy + 13, 6, 6, BONE2); PX.px(ctx, sx + 15, sy + 15, 2, 2, BONE1); }
+        }
+      }
+    }
+  }
+  // tutorial flag
+  if (state.tut.on && state.tut.step <= 1 && state.tut.tx >= 0) {
+    const fx = state.tut.tx * TS - camX, fy = state.tut.ty * TS - camY;
+    frame(fx, fy, TS, TS, GOLD1);
+    PX.px(ctx, fx + 15, fy + 4, 2, 20, ROCK3);
+    const wave = Math.sin(anim * 0.6 + performance.now() / 260) > 0 ? 1 : 0;
+    PX.px(ctx, fx + 17, fy + 4 + wave, 10, 7, GOLD1);
+  }
+  // dig target highlight + progress
+  const t = facedTile();
+  if (inSite(t.x, t.y)) {
+    const sx = t.x * TS - camX, sy = t.y * TS - camY;
+    const done = !!st.dug[idxOf(t.x, t.y)];
+    const c = done ? DIM : GOLD1;
+    PX.px(ctx, sx, sy, 8, 2, c); PX.px(ctx, sx, sy, 2, 8, c);
+    PX.px(ctx, sx + TS - 8, sy, 8, 2, c); PX.px(ctx, sx + TS - 2, sy, 2, 8, c);
+    PX.px(ctx, sx, sy + TS - 2, 8, 2, c); PX.px(ctx, sx, sy + TS - 8, 2, 8, c);
+    PX.px(ctx, sx + TS - 8, sy + TS - 2, 8, 2, c); PX.px(ctx, sx + TS - 2, sy + TS - 8, 2, 8, c);
+    const pr = st.prog[idxOf(t.x, t.y)] || 0;
+    if (pr > 0.01 && !done) {
+      PX.px(ctx, sx + 2, sy - 8, 28, 6, PIT2);
+      PX.px(ctx, sx + 3, sy - 7, Math.round(26 * Math.min(1, pr)), 4, GOLD1);
+    }
+  }
+  drawPerson(P.x - camX, P.y - camY, P.d, walkFrame(), CLAY1, GOLD2);
+  if (wasDigging) drawTool(P.x - camX, P.y - camY, P.d, state.tool);
+  for (const d of dust) PX.px(ctx, d.x - camX, d.y - camY, 3, 3, d.c);
+  drawHudDig(t);
+}
+function drawMuseum() {
+  const P = state.pos.mus;
+  camera(P, MW * TS, MH * TS);
+  PX.px(ctx, 0, 0, W, H, PIT2);
+  for (let ty = 0; ty < MH; ty++) {
+    for (let tx = 0; tx < MW; tx++) {
+      const sx = tx * TS - camX, sy = ty * TS - camY;
+      if (sx > W || sy > H || sx < -TS || sy < -TS) continue;
+      if (tx === 0 || ty === 0 || tx === MW - 1 || ty === MH - 1) {
+        if (OBJ[tx + "," + ty] === "door") {
+          PX.px(ctx, sx, sy, TS, TS, CLAY3);
+          PX.px(ctx, sx + 3, sy + 4, TS - 6, TS - 8, CLAY2);
+          continue;
+        }
+        PX.px(ctx, sx, sy, TS, TS, ROCK3);
+        PX.px(ctx, sx + 2, sy + 2, TS - 4, 12, ROCK2);
+        PX.px(ctx, sx + 2, sy + 18, TS - 4, 12, ROCK2);
+        continue;
+      }
+      const chk = ((tx + ty) & 1) === 0;
+      PX.px(ctx, sx, sy, TS, TS, chk ? SAND2 : SAND1);
+      PX.px(ctx, sx, sy, TS, 1, SAND3);
+      PX.px(ctx, sx, sy, 1, TS, SAND3);
+      if (tx === 10 || tx === 11) PX.px(ctx, sx, sy, TS, TS, CLAY2); // entrance carpet
+    }
+  }
+  // pedestals
+  for (let i = 0; i < PEDS.length; i++) {
+    const q = PEDS[i];
+    const sx = q.x * TS - camX, sy = q.y * TS - camY;
+    if (sx < -TS * 2 || sx > W + TS || sy < -TS * 3 || sy > H + TS) continue;
+    const occ = state.skels.findIndex((r) => r.ped === i);
+    PX.px(ctx, sx + 3, sy + 8, 26, 22, ROCK2);
+    PX.px(ctx, sx + 3, sy + 8, 26, 4, ROCK1);
+    PX.px(ctx, sx + 6, sy + 26, 20, 4, ROCK3);
+    if (occ >= 0) {
+      drawSkeleton(SKELS[occ], sx + 16, sy - 8, 1, null, null);
+      PX.px(ctx, sx + 1, sy + 30, 30, 2, GOLD2);
+    } else {
+      PX.textCentered(ctx, "E", sx + 16, sy + 14, 2, DIM);
+    }
+  }
+  // fixtures
+  drawFixture(3 * TS - camX, 16 * TS - camY, 2, "WORKBENCH", CLAY3, CLAY2);
+  drawFixture(13 * TS - camX, 16 * TS - camY, 1, "LOG", ROCK2, ROCK1);
+  drawFixture(18 * TS - camX, 16 * TS - camY, 1, "SHOP", GOLD2, GOLD1);
+  PX.textCentered(ctx, "TO DIG SITES", 11 * TS - camX, 17 * TS - camY + 34, 2, GOLD1);
+  // people
+  const drawables = visitors.map((v) => ({ y: v.y, f: () => drawPerson(v.x - camX, v.y - camY, v.d, [0, 1, 0, 2][Math.floor(v.anim) % 4], v.col, null) }));
+  drawables.push({ y: P.y, f: () => drawPerson(P.x - camX, P.y - camY, P.d, walkFrame(), CLAY1, GOLD2) });
+  drawables.sort((a, b) => a.y - b.y);
+  for (const d of drawables) d.f();
+  drawHudMuseum();
+}
+function drawFixture(sx, sy, tiles, label, dark, light) {
+  const w = tiles * TS;
+  PX.px(ctx, sx + 2, sy + 4, w - 4, 26, dark);
+  PX.px(ctx, sx + 2, sy + 4, w - 4, 6, light);
+  PX.px(ctx, sx + 6, sy + 14, w - 12, 8, PIT2);
+  const tw = PX.measure(label, 2);
+  PX.px(ctx, Math.round(sx + w / 2 - tw / 2) - 4, sy - 20, tw + 8, 18, PIT2);
+  PX.textCentered(ctx, label, sx + w / 2, sy - 18, 2, GOLD1);
+}
+
+/* ==========================================================================
+   18. RENDER — HUD
+   ========================================================================== */
+function bars(rightLabel) {
+  PX.px(ctx, 0, 0, W, TOPBAR, PANEL);
+  PX.px(ctx, 0, TOPBAR - 2, W, 2, BORDER);
+  PX.text(ctx, "$" + state.money, 14, 10, 2, GOLD1);
+  const lvl = state.tools[state.tool] | 0;
+  PX.textCentered(ctx, TOOL_NAME[state.tool] + " " + lvl, 250, 10, 2, TXT);
+  PX.textRight(ctx, rightLabel, W - 14, 10, 2, DIM);
+  PX.px(ctx, 0, BOT_Y, W, BOTBAR, PANEL);
+  PX.px(ctx, 0, BOT_Y, W, 2, BORDER);
+  uiBtn(W - 42, BOT_Y + 8, 30, 30, "?", true, () => go("help"));
+}
+function promptLines(l1, c1, l2) {
+  PX.textCentered(ctx, l1, 230, BOT_Y + 6, 2, c1 || TXT);
+  PX.textCentered(ctx, l2, 230, BOT_Y + 28, 2, DIM);
+}
+function drawHudDig(t) {
+  const st = state.sites[state.site];
+  bars(SITES[state.site].n);
+  let l1, c1 = TXT;
+  if (state.tut.on) {
+    l1 = TUT_LINES[state.tut.step] || "";
+    c1 = GOLD1;
+    promptLines(l1, c1, "ESC SKIP TUTORIAL   H HELP");
+  } else {
+    if (!inSite(t.x, t.y)) l1 = "FACE THE SOIL TO START DIGGING";
+    else if (st.dug[idxOf(t.x, t.y)]) l1 = "ALREADY CLEARED - FACE FRESH SOIL";
+    else {
+      const soil = soilAt(state.site, st.layer, t.x, t.y);
+      const good = TOOL_BEST[state.tool] === soil;
+      l1 = "HOLD E: " + SOIL_NAME[soil] + (good ? " (GOOD TOOL)" : " (SLOW)");
+      c1 = good ? GOLD1 : DIM;
+    }
+    promptLines(l1, c1, "TAB TOOL   M MUSEUM   H HELP");
+  }
+  drawToasts();
+}
+function drawHudMuseum() {
+  bars("MUSEUM  $" + appeal() + " APPEAL");
+  if (state.tut.on) promptLines(TUT_LINES[state.tut.step] || "", GOLD1, "ESC SKIP TUTORIAL   H HELP");
+  else promptLines("E: USE THE THING YOU FACE", TXT, "B BENCH  L LOG  P SHOP  T SITES");
+  drawToasts();
+}
+function drawToasts() {
+  for (let i = 0; i < toasts.length; i++) {
+    const t = toasts[i];
+    const y = TOPBAR + 10 + i * 24;
+    const w = PX.measure(t.txt, 2) + 20;
+    panel(Math.round(W / 2 - w / 2), y, w, 22, PANEL, BORDER);
+    PX.textCentered(ctx, t.txt, W / 2, y + 4, 2, t.col);
+  }
+}
+
+/* ==========================================================================
+   19. RENDER — screens
+   ========================================================================== */
+function drawAssembly() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  const c = asmCandidates();
+  if (!c.length) {
+    panel(56, 130, 400, 124);
+    PX.textCentered(ctx, "NOTHING TO ASSEMBLE", W / 2, 152, 2, GOLD1);
+    PX.textCentered(ctx, "DIG UP SOME FRAGMENTS FIRST", W / 2, 180, 2, TXT);
+    PX.textCentered(ctx, "PRESS T TO PICK A DIG SITE", W / 2, 204, 2, DIM);
+    uiBtn(176, 226, 160, 34, "BACK", true, () => go(state.where));
+    return;
+  }
+  const ci = asmIndex();
+  const i = state.asm, sk = SKELS[i], rec = state.skels[i];
+  let placed = 0; for (const v of rec.p) if (v) placed++;
+  uiBtn(12, 8, 42, 30, "<", c.length > 1, () => { state.asm = c[(ci - 1 + c.length) % c.length]; saveNow(); });
+  uiBtn(W - 54, 8, 42, 30, ">", c.length > 1, () => { state.asm = c[(ci + 1) % c.length]; saveNow(); });
+  PX.textCentered(ctx, sk.n + "  " + placed + "/" + sk.parts.length, W / 2, 14, 2, GOLD1);
+  PX.textCentered(ctx, "FROM " + SITES[sk.s].n + "   VALUE $" + sk.val, W / 2, 38, 2, DIM);
+  panel(ASM_BX, ASM_BY, ASM_BW, ASM_BH, PANEL, BORDER);
+  const o = asmOrigin(sk);
+  for (let j = 0; j < sk.parts.length; j++) {
+    const q = sk.parts[j];
+    if (rec.p[j]) { drawPart(q, o.x, o.y, ASM_S, null); continue; }
+    drawPart(q, o.x, o.y, ASM_S, PANEL2);
+    if (drag && drag.j === j) {                       // glowing target slot
+      const d = PARTDEF[q.t];
+      frame(o.x + q.x * ASM_S - 3, o.y + q.y * ASM_S - 3, d.w * ASM_S + 6, d.h * ASM_S + 6, GOLD1);
+    }
+  }
+  // tray
+  const list = trayList(i);
+  panel(12, 284, 488, 66, PANEL, BORDER);
+  if (!list.length) {
+    PX.textCentered(ctx, rec.done ? "COMPLETE!" : "NO LOOSE FRAGMENTS - GO DIG", 256, 308, 2, DIM);
+  }
+  for (let k = 0; k < list.length && k < 12; k++) {
+    const j = list[k];
+    const cx = 16 + k * 40, cy = 290;
+    const hv = hovering(cx, cy, 38, 38);
+    PX.px(ctx, cx, cy, 38, 38, hv ? PANEL2 : PIT2);
+    frame(cx, cy, 38, 38, hv ? GOLD1 : BORDER);
+    if (!drag || drag.j !== j) {
+      const d = PARTDEF[sk.parts[j].t];
+      const s = Math.max(1, Math.min(3, Math.floor(30 / Math.max(d.w, d.h))));
+      partIcon(sk.parts[j], cx + 19, cy + 19, s, null);
+    }
+    hotspots.push({ x: cx, y: cy, w: 38, h: 38, fn: () => { drag = { sk: i, j }; } });
+  }
+  if (drag && drag.sk === i) {
+    const d = PARTDEF[sk.parts[drag.j].t];
+    const s = Math.max(1, Math.min(4, Math.floor(46 / Math.max(d.w, d.h))));
+    partIcon(sk.parts[drag.j], mouse.x, mouse.y, s, null);
+  }
+  PX.textCentered(ctx, "DRAG A BONE ONTO ITS DARK SLOT", 256, 358, 2, DIM);
+  uiBtn(12, 352, 90, 26, "BACK", true, () => go(state.where));
+  uiBtn(410, 352, 90, 26, "SNAP 1", trayList(i).length > 0, () => asmPlaceFirst());
+}
+
+function drawLog() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("SPECIMEN LOG");
+  const perPage = 8;
+  const pages = Math.ceil(SKELS.length / perPage);
+  state.logPage = Math.max(0, Math.min(pages - 1, state.logPage | 0));
+  panel(12, 56, 196, 274);
+  for (let r = 0; r < perPage; r++) {
+    const i = state.logPage * perPage + r;
+    if (i >= SKELS.length) break;
+    const rec = state.skels[i];
+    const found = rec.f.some((v) => v);
+    const y = 66 + r * 30;
+    const sel = state.logSel === i;
+    if (sel) { PX.px(ctx, 18, y, 184, 26, PANEL2); frame(18, y, 184, 26, GOLD1); }
+    const num = (i + 1 < 10 ? "0" : "") + (i + 1);
+    PX.text(ctx, num + " " + (found ? SKELS[i].n : "?????"), 26, y + 6, 2,
+      rec.done ? GOLD1 : found ? TXT : DIM);
+    hotspots.push({ x: 18, y, w: 184, h: 26, fn: () => { state.logSel = i; saveNow(); } });
+  }
+  uiBtn(18, 296, 60, 26, "<", state.logPage > 0, () => { state.logPage--; saveNow(); });
+  PX.textCentered(ctx, (state.logPage + 1) + "/" + pages, 110, 302, 2, DIM);
+  uiBtn(142, 296, 60, 26, ">", state.logPage < pages - 1, () => { state.logPage++; saveNow(); });
+
+  // detail panel
+  const i = Math.max(0, Math.min(SKELS.length - 1, state.logSel | 0));
+  const sk = SKELS[i], rec = state.skels[i];
+  const found = rec.f.some((v) => v);
+  panel(216, 56, 284, 274);
+  let got = 0; for (const f of rec.f) if (f) got++;
+  PX.textCentered(ctx, found ? sk.n : "UNDISCOVERED", 358, 68, 2, found ? GOLD1 : DIM);
+  PX.textCentered(ctx, SITES[sk.s].n, 358, 92, 2, DIM);
+  PX.textCentered(ctx, "BONES " + got + "/" + rec.f.length + "   $" + sk.val, 358, 116, 2, TXT);
+  PX.textCentered(ctx, rec.ped >= 0 ? "ON DISPLAY" : rec.done ? "IN STORAGE" : found ? "IN PROGRESS" : "???",
+    358, 140, 2, rec.ped >= 0 ? GOLD1 : DIM);
+  drawSkeleton(sk, 358, 232, 3, found ? rec.f : null, found ? null : PANEL2);
+  PX.textCentered(ctx, "CLICK OR USE UP / DOWN   ESC BACK", W / 2, 350, 2, DIM);
+}
+
+function drawShop() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("SUPPLY TENT");
+  PX.textRight(ctx, "$" + state.money, W - 16, 20, 2, GOLD1);
+  for (let t = 0; t < 3; t++) {
+    const y = 56 + t * 68;
+    const lvl = state.tools[t] | 0;
+    panel(12, y, 480, 60);
+    PX.text(ctx, TOOL_NAME[t] + (lvl ? "  LV " + lvl : "  LOCKED"), 26, y + 12, 2, lvl ? TXT : DIM);
+    PX.text(ctx, TOOL_DESC[t], 26, y + 34, 2, DIM);
+    if (lvl >= 3) uiBtn(288, y + 12, 190, 36, "MAXED", false, null);
+    else {
+      const cost = TOOL_COST[t][lvl];
+      const can = state.money >= cost;
+      uiBtn(288, y + 12, 190, 36, (lvl ? "UPGRADE $" : "BUY $") + cost, can, () => {
+        if (state.money < cost) return;
+        state.money -= cost; state.tools[t] = lvl + 1;
+        if (lvl === 0) { state.tool = t; toast(TOOL_NAME[t] + " ACQUIRED", GOLD1); }
+        else toast(TOOL_NAME[t] + " UPGRADED TO LV " + (lvl + 1), GOLD1);
+        saveNow();
+      });
+    }
+  }
+  const y = 56 + 3 * 68;
+  panel(12, y, 480, 60);
+  PX.text(ctx, "SURVEY SCANNER" + (state.scanner ? "  OWNED" : ""), 26, y + 12, 2, state.scanner ? GOLD1 : TXT);
+  PX.text(ctx, "MARKS BURIED FOSSILS", 26, y + 34, 2, DIM);
+  if (state.scanner) uiBtn(288, y + 12, 190, 36, "ACTIVE", false, null);
+  else {
+    const can = state.money >= SCANNER_COST;
+    uiBtn(288, y + 12, 190, 36, "BUY $" + SCANNER_COST, can, () => {
+      if (state.money < SCANNER_COST) return;
+      state.money -= SCANNER_COST; state.scanner = 1;
+      toast("SURVEY SCANNER ONLINE", GOLD1); saveNow();
+    });
+  }
+  PX.textCentered(ctx, "TICKETS FUND YOUR KIT   ESC BACK", W / 2, 350, 2, DIM);
+}
+
+function drawSites() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("DIG SITES");
+  PX.textRight(ctx, "$" + state.money, W - 16, 20, 2, GOLD1);
+  for (let i = 0; i < SITES.length; i++) {
+    const y = 50 + i * 52;
+    const un = !!state.unlocked[i];
+    panel(12, y, 480, 46, i === state.site ? PANEL2 : PANEL, i === state.site ? GOLD1 : BORDER);
+    const dn = siteDone(i);
+    PX.text(ctx, un ? SITES[i].n : "LOCKED SITE " + (i + 1), 24, y + 8, 2, un ? TXT : DIM);
+    PX.text(ctx, un ? ("SKELS " + dn[0] + "/" + dn[1] + "   BONES " + siteFragsLeft(i))
+                    : ("NEEDS $" + SITES[i].cost), 24, y + 26, 2, DIM);
+    if (un) {
+      uiBtn(310, y + 6, 170, 34, i === state.site ? "RETURN" : "TRAVEL", true, () => travelTo(i));
+    } else {
+      const prevOk = i === 0 || state.unlocked[i - 1];
+      const can = prevOk && state.money >= SITES[i].cost;
+      uiBtn(310, y + 6, 170, 34, prevOk ? "UNLOCK $" + SITES[i].cost : "LOCKED", can, () => {
+        if (state.money < SITES[i].cost) return;
+        state.money -= SITES[i].cost; state.unlocked[i] = 1;
+        toast(SITES[i].n + " UNLOCKED", GOLD1); saveNow();
+      });
+    }
+  }
+  PX.textCentered(ctx, "UNLOCK SITES IN ORDER   ESC BACK", W / 2, 364, 2, DIM);
+}
+
+const HELP_ROWS = [
+  ["WASD / ARROWS", "MOVE"],
+  ["E OR CLICK", "DIG / USE"],
+  ["TAB", "NEXT TOOL"],
+  ["1 2 3", "CHOOSE TOOL"],
+  ["M", "MUSEUM"],
+  ["T", "DIG SITES"],
+  ["B", "WORKBENCH"],
+  ["L", "SPECIMEN LOG"],
+  ["P", "SUPPLY TENT"],
+  ["H", "THIS HELP"],
+  ["ESC", "GO BACK"],
+];
+function drawHelp() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("HOW TO DIG");
+  panel(12, 48, 480, 272);
+  for (let i = 0; i < HELP_ROWS.length; i++) {
+    const y = 62 + i * 22;
+    PX.text(ctx, HELP_ROWS[i][0], 32, y, 2, GOLD1);
+    PX.text(ctx, HELP_ROWS[i][1], 210, y, 2, TXT);
+  }
+  uiBtn(146, 330, 220, 36, "REPLAY TUTORIAL", true, tutRestart);
+}
+function drawTutEnd() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("YOU HAVE THE IDEA");
+  panel(36, 62, 440, 240);
+  const lines = [
+    "DIG BONES AT THE SITE.",
+    "ASSEMBLE THEM AT THE WORKBENCH.",
+    "DISPLAY THEM ON A PEDESTAL (E).",
+    "VISITORS PAY - SPEND AT THE SHOP.",
+    "PRESS H ANY TIME FOR HELP.",
+  ];
+  for (let i = 0; i < lines.length; i++) PX.text(ctx, lines[i], 58, 86 + i * 24, 2, i === 4 ? DIM : TXT);
+  PX.textCentered(ctx, "NOTHING CAN GO WRONG. TAKE YOUR TIME.", W / 2, 262, 2, GOLD1);
+  uiBtn(166, 318, 180, 38, "LETS DIG", true, () => go(state.where));
+}
+function drawPick() {
+  PX.px(ctx, 0, 0, W, H, INK);
+  title("CHOOSE AN EXHIBIT");
+  const ready = [];
+  for (let i = 0; i < SKELS.length; i++) if (state.skels[i].done && state.skels[i].ped < 0) ready.push(i);
+  if (!ready.length) {
+    panel(56, 130, 400, 110);
+    PX.textCentered(ctx, "NO FINISHED SKELETONS YET", W / 2, 154, 2, TXT);
+    PX.textCentered(ctx, "ASSEMBLE ONE AT THE WORKBENCH", W / 2, 180, 2, DIM);
+    uiBtn(176, 206, 160, 30, "BACK", true, () => { state.pickPed = -1; go("museum"); });
+    return;
+  }
+  const per = 5, pages = Math.ceil(ready.length / per);
+  state.pickPage = Math.max(0, Math.min(pages - 1, state.pickPage | 0));
+  for (let r = 0; r < per; r++) {
+    const k = state.pickPage * per + r;
+    if (k >= ready.length) break;
+    const i = ready[k], y = 76 + r * 46;
+    const hv = hovering(36, y, 440, 40);
+    panel(36, y, 440, 40, hv ? PANEL2 : PANEL, hv ? GOLD1 : BORDER);
+    PX.text(ctx, SKELS[i].n, 52, y + 13, 2, TXT);
+    PX.textRight(ctx, "$" + SKELS[i].val, 460, y + 13, 2, GOLD1);
+    hotspots.push({
+      x: 36, y, w: 440, h: 40, fn: () => {
+        state.skels[i].ped = state.pickPed;
+        toast(SKELS[i].n + " IS NOW ON DISPLAY", GOLD1);
+        state.pickPed = -1; go("museum");
+      },
+    });
+  }
+  uiBtn(36, 312, 80, 30, "<", state.pickPage > 0, () => { state.pickPage--; saveNow(); });
+  uiBtn(396, 312, 80, 30, ">", state.pickPage < pages - 1, () => { state.pickPage++; saveNow(); });
+  uiBtn(186, 312, 140, 30, "CANCEL", true, () => { state.pickPed = -1; go("museum"); });
+  PX.textCentered(ctx, "CLICK A SKELETON TO PLACE IT", W / 2, 356, 2, DIM);
+}
+
+/* ==========================================================================
+   20. MAIN LOOP
+   ========================================================================== */
+function draw() {
+  hotspots = [];
+  PX.setup(ctx);
+  switch (state.screen) {
+    case "dig":    drawDig(); break;
+    case "museum": drawMuseum(); break;
+    case "asm":    drawAssembly(); break;
+    case "log":    drawLog(); break;
+    case "shop":   drawShop(); break;
+    case "sites":  drawSites(); break;
+    case "help":   drawHelp(); break;
+    case "tutend": drawTutEnd(); break;
+    case "pick":   drawPick(); break;
+    default:       state.screen = state.where; drawDig(); break;
+  }
+}
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  saveTick(now);
+  requestAnimationFrame(loop);
+}
+ensureSite(state.site);
+PX.setup(ctx);
+saveNow();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

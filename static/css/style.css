@@ -477,7 +477,9 @@ a:hover { color: var(--accent-2); }
 .game-frame {
   display: block;
   width: 100%;
-  height: min(78vh, 720px);
+  /* Tall enough for the large pixel games (~1000x700) to fit without the
+     iframe scrolling; smaller games just center themselves in the space. */
+  height: min(86vh, 900px);
   border: 0;
   background: #0a0e1f;
 }

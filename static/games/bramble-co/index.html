@@ -1,0 +1,2214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bramble &amp; Co.</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  /* Internal resolution 512x384 (32px tiles -> 16x12 tile viewport),
+     displayed at 1024x768 with nearest-neighbour scaling. */
+  #cv {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 1024px;
+    max-width: 100%;
+    height: auto;
+    background: #100818;
+  }
+</style>
+</head>
+<body>
+<div class="game-shell">
+  <canvas id="cv" width="512" height="384"></canvas>
+</div>
+<script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
+<script>
+"use strict";
+/* =========================================================================
+   BRAMBLE & CO.  --  a cozy adventurer's general store.
+   Gather in the forest and cave, craft at workstations, stock shelves,
+   price your goods and sell to adventurers. No fail state, no timers that
+   run while the tab is closed, no offline progress. Everything autosaves.
+
+   Sections:
+     1. Constants & palette          6. Shop entities (customers)
+     2. Data tables (mats/recipes)   7. Update loop
+     3. Save state & merge           8. World rendering
+     4. Map generation               9. UI screens
+     5. Player & interaction        10. Input & boot
+   ========================================================================= */
+
+/* ============================ 1. CONSTANTS ============================== */
+
+const SLUG = "bramble-co";
+const cv   = document.getElementById("cv");
+const ctx  = cv.getContext("2d");
+const W = cv.width, H = cv.height;      // internal resolution: 512 x 384
+const T = 32;                           // tile size in pixels
+PX.setup(ctx);
+
+/* Limited palette: deep purples + candlelit ambers (~22 colours). */
+const C = {
+  ink:    "#100818",
+  night:  "#1a0f2b",
+  deep:   "#241640",
+  purp:   "#33205a",
+  purp2:  "#452b70",
+  mauve:  "#5d3b84",
+  lilac:  "#8a63a8",
+  dim:    "#9b83b0",
+  cream:  "#f7e7cf",
+  white:  "#fff6e8",
+  amber:  "#ffb43c",
+  amberD: "#c9761f",
+  amberL: "#ffd98a",
+  ember:  "#ff7a3d",
+  gold:   "#ffe08a",
+  green:  "#4f9c52",
+  greenD: "#2c5f39",
+  leaf:   "#6cbf5e",
+  stone:  "#77708c",
+  stoneD: "#443d5a",
+  brown:  "#7a5230",
+  brownD: "#4b3020",
+  red:    "#d1465c",
+  blue:   "#6fc4de",
+};
+
+/* ============================ 2. DATA TABLES ============================ */
+
+/* --- Raw materials: 4 categories x 5 tiers = 20 --- */
+const MATS = {
+  // herbs
+  sunleaf:    { n:"SUNLEAF",     t:1, cat:"herb",  col:"#6cbf5e" },
+  duskpetal:  { n:"DUSKPETAL",   t:2, cat:"herb",  col:"#a06ec8" },
+  emberroot:  { n:"EMBERROOT",   t:3, cat:"herb",  col:"#ff7a3d" },
+  frostbloom: { n:"FROSTBLOOM",  t:4, cat:"herb",  col:"#6fc4de" },
+  moonlily:   { n:"MOONLILY",    t:5, cat:"herb",  col:"#ffe08a" },
+  // ore
+  copper:     { n:"COPPER",      t:1, cat:"ore",   col:"#c9761f" },
+  iron:       { n:"IRON",        t:2, cat:"ore",   col:"#9b9bb0" },
+  silver:     { n:"SILVER",      t:3, cat:"ore",   col:"#dfe4ee" },
+  mythril:    { n:"MYTHRIL",     t:4, cat:"ore",   col:"#8fd8cc" },
+  voidstone:  { n:"VOIDSTONE",   t:5, cat:"ore",   col:"#7a3a9a" },
+  // mushrooms
+  capshroom:  { n:"CAPSHROOM",   t:1, cat:"shrm",  col:"#d18a5a" },
+  glowcap:    { n:"GLOWCAP",     t:2, cat:"shrm",  col:"#ffd98a" },
+  bittercap:  { n:"BITTERCAP",   t:3, cat:"shrm",  col:"#7f9c4a" },
+  dreamcap:   { n:"DREAMCAP",    t:4, cat:"shrm",  col:"#b07fd0" },
+  soulcap:    { n:"SOULCAP",     t:5, cat:"shrm",  col:"#e8f0ff" },
+  // monster drops
+  slimegel:   { n:"SLIME GEL",   t:1, cat:"drop",  col:"#6fbf8a" },
+  batwing:    { n:"BAT WING",    t:2, cat:"drop",  col:"#7a6a96" },
+  beetleshell:{ n:"CHITIN", t:3, cat:"drop",  col:"#a06a3a" },
+  wispdust:   { n:"WISP DUST",   t:4, cat:"drop",  col:"#ffe8b0" },
+  shadowcore: { n:"SHADE CORE", t:5, cat:"drop",  col:"#9a4ab0" },
+};
+const MAT_ORDER = Object.keys(MATS);
+
+/* --- Stations --- */
+const STATIONS = {
+  alch: { n:"ALCHEMY BENCH", kind:"POTION" },
+  forge:{ n:"FORGE",         kind:"WEAPON" },
+  ench: { n:"ENCHANT TABLE", kind:"CHARM"  },
+};
+
+/* --- 50 recipes across 5 tiers (4 potions / 3 weapons / 3 charms each) --- */
+const REC = [
+  /* ---- TIER 1 ---- */
+  {id:"tonic1", n:"MINOR TONIC",     t:1, st:"alch", g:{sunleaf:2},                        val:14,  tag:"HEAL"},
+  {id:"balm1",  n:"BUG BALM",        t:1, st:"alch", g:{sunleaf:1,capshroom:1},            val:16,  tag:"BEAST"},
+  {id:"spark1", n:"SPARK VIAL",      t:1, st:"alch", g:{capshroom:2},                      val:17,  tag:"FIRE"},
+  {id:"salve1", n:"SLIME SALVE",     t:1, st:"alch", g:{slimegel:2},                       val:15,  tag:"POISON"},
+  {id:"dag1",   n:"COPPER DAGGER",   t:1, st:"forge",g:{copper:2},                         val:22,  tag:"BEAST"},
+  {id:"spr1",   n:"COPPER SPEAR",    t:1, st:"forge",g:{copper:2,sunleaf:1},               val:26,  tag:"BEAST"},
+  {id:"buck1",  n:"TIN BUCKLER",     t:1, st:"forge",g:{copper:3},                         val:28,  tag:"GUARD"},
+  {id:"peb1",   n:"LUCKY PEBBLE",    t:1, st:"ench", g:{copper:1,capshroom:1},             val:20,  tag:"LUCK"},
+  {id:"moss1",  n:"MOSS CHARM",      t:1, st:"ench", g:{sunleaf:2,slimegel:1},             val:21,  tag:"HEAL"},
+  {id:"bead1",  n:"GLOW BEAD",       t:1, st:"ench", g:{capshroom:2,copper:1},             val:24,  tag:"DARK"},
+  /* ---- TIER 2 ---- */
+  {id:"drau2",  n:"HEAL DRAUGHT", t:2, st:"alch", g:{duskpetal:2,sunleaf:1},            val:38,  tag:"HEAL"},
+  {id:"emb2",   n:"EMBER FLASK",     t:2, st:"alch", g:{glowcap:2,duskpetal:1},            val:42,  tag:"FIRE"},
+  {id:"anti2",  n:"ANTIVENOM",       t:2, st:"alch", g:{duskpetal:1,glowcap:1,slimegel:2}, val:40,  tag:"POISON"},
+  {id:"oil2",   n:"BAT OIL",         t:2, st:"alch", g:{batwing:2,capshroom:1},            val:36,  tag:"DARK"},
+  {id:"swd2",   n:"IRON SWORD",      t:2, st:"forge",g:{iron:3},                           val:58,  tag:"BEAST"},
+  {id:"axe2",   n:"IRON AXE",        t:2, st:"forge",g:{iron:2,copper:2},                  val:54,  tag:"BEAST"},
+  {id:"kite2",  n:"IRON SHIELD",t:2, st:"forge",g:{iron:3,duskpetal:1},               val:62,  tag:"GUARD"},
+  {id:"wing2",  n:"WING TALISMAN",   t:2, st:"ench", g:{batwing:2,iron:1},                 val:48,  tag:"DARK"},
+  {id:"dusk2",  n:"DUSK CHARM",      t:2, st:"ench", g:{duskpetal:3,glowcap:1},            val:46,  tag:"LUCK"},
+  {id:"knot2",  n:"WARDING KNOT",    t:2, st:"ench", g:{glowcap:2,iron:1},                 val:50,  tag:"GUARD"},
+  /* ---- TIER 3 ---- */
+  {id:"great3", n:"GREATER TONIC",   t:3, st:"alch", g:{emberroot:1,duskpetal:2,bittercap:1}, val:98,  tag:"HEAL"},
+  {id:"fire3",  n:"FIRE POTION",     t:3, st:"alch", g:{emberroot:3},                      val:118, tag:"FIRE"},
+  {id:"rep3",   n:"BEAST BALM", t:3, st:"alch", g:{bittercap:2,beetleshell:1},        val:102, tag:"BEAST"},
+  {id:"grave3", n:"GRAVE WATER",     t:3, st:"alch", g:{bittercap:2,batwing:2},            val:106, tag:"UNDEAD"},
+  {id:"blade3", n:"SILVER BLADE",    t:3, st:"forge",g:{silver:3,emberroot:1},             val:150, tag:"UNDEAD"},
+  {id:"lance3", n:"SILVER LANCE",    t:3, st:"forge",g:{silver:2,iron:2},                  val:138, tag:"UNDEAD"},
+  {id:"plate3", n:"SHELL PLATE",     t:3, st:"forge",g:{beetleshell:3,silver:1},           val:142, tag:"GUARD"},
+  {id:"sig3",   n:"EMBER SIGIL",     t:3, st:"ench", g:{emberroot:2,silver:1},             val:128, tag:"FIRE"},
+  {id:"ward3",  n:"BEETLE WARD",     t:3, st:"ench", g:{beetleshell:2,bittercap:1},        val:120, tag:"GUARD"},
+  {id:"coin3",  n:"LUCK COIN",       t:3, st:"ench", g:{silver:2,bittercap:1},             val:126, tag:"LUCK"},
+  /* ---- TIER 4 ---- */
+  {id:"elix4",  n:"LIFE ELIXIR",  t:4, st:"alch", g:{frostbloom:1,dreamcap:2,emberroot:2}, val:275, tag:"HEAL"},
+  {id:"frost4", n:"FROST POTION",    t:4, st:"alch", g:{frostbloom:3},                     val:295, tag:"ICE"},
+  {id:"phil4",  n:"DREAM PHILTRE",   t:4, st:"alch", g:{dreamcap:3,wispdust:1},            val:265, tag:"DARK"},
+  {id:"wyrm4",  n:"WYRM TONIC",      t:4, st:"alch", g:{wispdust:2,frostbloom:1,emberroot:1}, val:315, tag:"DRAGON"},
+  {id:"sab4",   n:"MYTHRIL SABRE",   t:4, st:"forge",g:{mythril:3,frostbloom:1},           val:375, tag:"DRAGON"},
+  {id:"hal4",   n:"MYTHRIL PIKE", t:4, st:"forge",g:{mythril:3,silver:2},               val:360, tag:"BEAST"},
+  {id:"aeg4",   n:"AEGIS SHIELD",    t:4, st:"forge",g:{mythril:2,beetleshell:3},          val:345, tag:"GUARD"},
+  {id:"fsig4",  n:"FROST SIGIL",     t:4, st:"ench", g:{frostbloom:2,mythril:1},           val:325, tag:"ICE"},
+  {id:"lant4",  n:"WISP LANTERN",    t:4, st:"ench", g:{wispdust:3,mythril:1},             val:335, tag:"DARK"},
+  {id:"amul4",  n:"DREAM AMULET",    t:4, st:"ench", g:{dreamcap:2,wispdust:2},            val:305, tag:"LUCK"},
+  /* ---- TIER 5 ---- */
+  {id:"phx5",   n:"PHOENIX BREW",    t:5, st:"alch", g:{moonlily:2,voidstone:1,frostbloom:2}, val:800,  tag:"FIRE"},
+  {id:"void5",  n:"VOID DRAUGHT",    t:5, st:"alch", g:{shadowcore:2,soulcap:2},           val:840,  tag:"DARK"},
+  {id:"soul5",  n:"SOUL ELIXIR",     t:5, st:"alch", g:{soulcap:3,moonlily:1},             val:780,  tag:"UNDEAD"},
+  {id:"tear5",  n:"DRAGON TEARS",    t:5, st:"alch", g:{moonlily:2,shadowcore:1,mythril:1},val:920,  tag:"DRAGON"},
+  {id:"vblade5",n:"VOID BLADE", t:5, st:"forge",g:{voidstone:3,mythril:2},            val:1220, tag:"DARK"},
+  {id:"moon5",  n:"MOONFANG PIKE",  t:5, st:"forge",g:{voidstone:2,moonlily:2,silver:2},  val:1120, tag:"UNDEAD"},
+  {id:"bul5",   n:"DAWN BULWARK", t:5, st:"forge",g:{voidstone:3,soulcap:2},            val:1070, tag:"GUARD"},
+  {id:"star5",  n:"STAR SIGIL",      t:5, st:"ench", g:{moonlily:3,voidstone:1},           val:970,  tag:"LUCK"},
+  {id:"crown5", n:"SHADOW CROWN",    t:5, st:"ench", g:{shadowcore:3,voidstone:1},         val:1040, tag:"DARK"},
+  {id:"heart5", n:"HEART OF FIRE",  t:5, st:"ench", g:{shadowcore:2,moonlily:2,frostbloom:2}, val:1010, tag:"FIRE"},
+];
+const RECBY = {};
+REC.forEach(r => { RECBY[r.id] = r; });
+const CRAFT_TIME = [0, 3.0, 4.0, 5.0, 6.5, 8.0];   // seconds by tier
+
+/* --- Shop upgrades --- */
+/* d = one plain sentence; it is word-wrapped to the detail pane at draw time,
+   never hand-broken, so it can never overflow the panel. */
+const UPGRADES = [
+  {id:"forge",    n:"THE FORGE",     cost:140,  d:"A COAL FORGE FOR THE SHOP FLOOR. LETS YOU CRAFT WEAPONS.",       apply:S=>{S.stations.forge=true;}},
+  {id:"tome2",    n:"TOME II",       cost:190,  d:"A BOUND RECIPE TOME. UNLOCKS EVERY TIER 2 RECIPE.",             apply:S=>{S.unlocks.tier2=true;}},
+  {id:"deepwood", n:"DEEP WOOD",     cost:270,  d:"CUT THE BRAMBLE GATE IN THE FOREST. TIER 2 MATERIALS LIE BEYOND IT.", apply:S=>{S.unlocks.deepForest=true;}},
+  {id:"ench",     n:"ENCHANT TABLE", cost:330,  d:"A RUNED TABLE FOR THE SHOP FLOOR. LETS YOU CRAFT CHARMS.",      apply:S=>{S.stations.ench=true;}},
+  {id:"shelf7",   n:"SHELF SEVEN",   cost:130,  d:"OPEN UP A SEVENTH DISPLAY SHELF ON THE SHOP FLOOR.",            apply:S=>{S.shelvesOpen=Math.max(S.shelvesOpen,7);}},
+  {id:"tome3",    n:"TOME III",      cost:560,  d:"UNLOCKS EVERY TIER 3 RECIPE.",  needs:"tome2",                  apply:S=>{S.unlocks.tier3=true;}},
+  {id:"cellar",   n:"CELLAR STAIRS", cost:720,  d:"OPEN THE HATCH DOWN TO THE CAVERN. TIER 3 MATERIALS LIE BELOW.", apply:S=>{S.unlocks.cave=true;}},
+  {id:"shelf8",   n:"SHELF EIGHT",   cost:320,  d:"OPEN UP AN EIGHTH DISPLAY SHELF ON THE SHOP FLOOR.", needs:"shelf7", apply:S=>{S.shelvesOpen=Math.max(S.shelvesOpen,8);}},
+  {id:"tome4",    n:"TOME IV",       cost:1450, d:"UNLOCKS EVERY TIER 4 RECIPE.", needs:"tome3",                   apply:S=>{S.unlocks.tier4=true;}},
+  {id:"deepcave", n:"DEEP CAVERN",   cost:1900, d:"BREAK THE SEALED DOOR BELOW. TIER 4 AND TIER 5 MATERIALS LIE BEYOND.", needs:"cellar", apply:S=>{S.unlocks.deepCave=true;}},
+  {id:"shelf9",   n:"SHELF NINE",    cost:780,  d:"OPEN UP A NINTH DISPLAY SHELF ON THE SHOP FLOOR.", needs:"shelf8", apply:S=>{S.shelvesOpen=Math.max(S.shelvesOpen,9);}},
+  {id:"tome5",    n:"TOME V",        cost:3800, d:"UNLOCKS EVERY TIER 5 RECIPE.", needs:"tome4",                   apply:S=>{S.unlocks.tier5=true;}},
+];
+const UPBY = {};
+UPGRADES.forEach(u => { UPBY[u.id] = u; });
+
+/* --- Adventurer chatter: destination -> what they want --- */
+const QUESTS = [
+  {dest:"THE FROZEN PASS",   want:"FIRE",   line:"MY FINGERS GO NUMB UP THERE."},
+  {dest:"THE MAGMA PITS",    want:"ICE",    line:"IT IS FAR TOO HOT FOR ME."},
+  {dest:"A WOLF DEN",        want:"BEAST",  line:"BIG PAWPRINTS BY THE RIVER."},
+  {dest:"THE OLD CRYPT",     want:"UNDEAD", line:"SOMETHING DOWN THERE IS WALKING."},
+  {dest:"THE SPIDER MARSH",  want:"POISON", line:"EVERY BITE DOWN THERE STINGS."},
+  {dest:"THE SUNKEN VAULT",  want:"DARK",   line:"NO LIGHT REACHES THE BOTTOM."},
+  {dest:"A DRAGON ROOST",    want:"DRAGON", line:"THE SCALES TURN AN ORDINARY BLADE."},
+  {dest:"A GOBLIN AMBUSH",   want:"GUARD",  line:"THEY THROW ROCKS FROM THE RIDGE."},
+  {dest:"THE LUCKY DELVE",   want:"LUCK",   line:"I COULD USE A GOOD OMEN."},
+  {dest:"A VERY LONG ROAD",  want:"HEAL",   line:"IT IS A WEEK OF WALKING."},
+];
+
+/* --- Tutorial: short prompts attached to real first actions --- */
+/* Every line is kept short so it never crowds the SKIP button. */
+const TUT = [
+  {ev:"move",      t:["WALK WITH W A S D OR THE","ARROW KEYS."]},
+  {ev:"forest",    t:["GO OUT THE BACK DOOR AT","THE TOP LEFT OF THE SHOP."]},
+  {ev:"gather",    t:["STAND BY A GLOWING PLANT","AND PRESS E TO GATHER."]},
+  {ev:"home",      t:["GATHER A FEW MORE, THEN","WALK BACK TO THE SHOP."]},
+  {ev:"craftopen", t:["PRESS E AT THE ALCHEMY","BENCH ON THE SHOP FLOOR."]},
+  {ev:"crafted",   t:["PICK A RECIPE YOU CAN","AFFORD AND PRESS CRAFT."]},
+  {ev:"stocked",   t:["PRESS E AT A SHELF AND","DISPLAY WHAT YOU MADE."]},
+  {ev:"priced",    t:["SET A PRICE. GREEN MEANS","IT WILL SELL QUICKLY."]},
+  {ev:"chatted",   t:["AN ADVENTURER WILL COME IN.","PRESS E NEAR THEM TO CHAT."]},
+  {ev:"sold",      t:["STAY IN THE SHOP AS THEY","BROWSE. FAIR PRICES SELL."]},
+];
+
+/* ============================ 3. SAVE STATE ============================= */
+
+function defaults() {
+  const shelves = [];
+  for (let i = 0; i < 9; i++) shelves.push({item:null, qty:0, price:0});
+  return {
+    ver: 1,
+    money: 30,
+    mats: {},                       // matId -> count
+    goods: {},                      // recipeId -> count (crafted, in the back room)
+    shelves,
+    shelvesOpen: 6,
+    stations: {alch:true, forge:false, ench:false},
+    crafting: {alch:null, forge:null, ench:null},   // {r:recipeId, t:secondsElapsed}
+    bought: {},                     // upgradeId -> true
+    unlocks: {deepForest:false, cave:false, deepCave:false,
+              tier2:false, tier3:false, tier4:false, tier5:false},
+    zone: "shop",                   // shop | forest | cave
+    pos: {shop:null, forest:null, cave:null},
+    dir: 0,
+    gather: null,                   // {zone, kind:"node"|"crit", idx, t}
+    nodes: {forest:{}, cave:{}},    // nodeIndex -> seconds of regrow left
+    crit:  {forest:[], cave:[]},    // persisted creature positions
+    cust: [],                       // customers currently in the shop
+    spawnIn: 4,
+    demand: null,
+    totalEarned: 0,
+    sold: 0,
+    tutStep: 0,
+    seenTutorial: false,
+  };
+}
+
+/* Deep-merge saved data over fresh defaults so new fields never break
+   old saves. Free-form maps (mats, goods, nodes) keep their extra keys. */
+function merge(def, src) {
+  if (Array.isArray(def)) {
+    if (!Array.isArray(src)) return JSON.parse(JSON.stringify(def));
+    if (def.length === 0) return JSON.parse(JSON.stringify(src));
+    const out = [];
+    for (let i = 0; i < def.length; i++) {
+      const d = def[i], s = src[i];
+      out.push(d && typeof d === "object" ? merge(d, s)
+                                          : (s === undefined ? d : s));
+    }
+    return out;
+  }
+  if (def && typeof def === "object") {
+    const out = {};
+    for (const k in def) {
+      const d = def[k];
+      const s = (src && typeof src === "object") ? src[k] : undefined;
+      out[k] = (d && typeof d === "object") ? merge(d, s)
+                                            : (s === undefined || s === null ? d : s);
+    }
+    if (src && typeof src === "object" && !Array.isArray(src)) {
+      for (const k in src) if (!(k in out)) out[k] = src[k];
+    }
+    return out;
+  }
+  return src === undefined ? def : src;
+}
+
+let S = merge(defaults(), GG.load(SLUG, null));
+
+/* Sanitise anything that could have come from an older / edited save. */
+function sanitise() {
+  const clean = {};
+  for (const k in S.mats) { const v = Math.max(0, Math.floor(+S.mats[k] || 0)); if (MATS[k] && v > 0) clean[k] = v; }
+  S.mats = clean;
+  const cg = {};
+  for (const k in S.goods) { const v = Math.max(0, Math.floor(+S.goods[k] || 0)); if (RECBY[k] && v > 0) cg[k] = v; }
+  S.goods = cg;
+  for (const sh of S.shelves) {
+    if (!sh.item || !RECBY[sh.item] || !(sh.qty > 0)) { sh.item = null; sh.qty = 0; sh.price = 0; }
+    else { sh.qty = Math.floor(sh.qty); sh.price = Math.max(1, Math.floor(sh.price || RECBY[sh.item].val)); }
+  }
+  for (const st in S.crafting) {
+    const c = S.crafting[st];
+    if (!c || !RECBY[c.r] || RECBY[c.r].st !== st) S.crafting[st] = null;
+    else c.t = Math.max(0, Math.min(+c.t || 0, CRAFT_TIME[RECBY[c.r].t]));
+  }
+  S.money = Math.max(0, Math.floor(+S.money || 0));
+  S.shelvesOpen = Math.max(6, Math.min(9, S.shelvesOpen | 0));
+  if (!["shop", "forest", "cave"].includes(S.zone)) S.zone = "shop";
+  if (S.zone === "cave" && !S.unlocks.cave) S.zone = "shop";
+  if (!Array.isArray(S.cust)) S.cust = [];
+  S.tutStep = Math.max(0, Math.min(TUT.length, S.tutStep | 0));
+}
+
+/* --- throttled autosave ------------------------------------------------ */
+let dirty = false, lastSaveAt = -1e9;
+function markDirty() { dirty = true; }
+function saveNow() {
+  syncCritters();
+  S.pos[S.zone] = {x: Math.round(P.x), y: Math.round(P.y)};
+  S.dir = P.dir;
+  dirty = false;
+  lastSaveAt = performance.now();
+  GG.save(SLUG, S);
+}
+function saveTick(now) {
+  if (dirty && now - lastSaveAt > 300) saveNow();
+}
+
+/* ============================ 4. MAP GENERATION ========================= */
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* Tile codes shared by every map. */
+const TL = {FLOOR:0, SOLID:1, HOME:2, GATE:3, PATH:4, DOOR:5};
+
+/* --- The shop interior, hand-authored ---------------------------------- */
+const SHOP_ROWS = [
+  "###B######V#########",
+  "#..................#",
+  "#.A....F....N......#",
+  "#..................#",
+  "#.1....2....3......#",
+  "#..................#",
+  "#..................#",
+  "#.4....5....6......#",
+  "#..................#",
+  "#..................#",
+  "#.7....8....9......#",
+  "#..................#",
+  "#........CC........#",
+  "#..................#",
+  "#########DD#########",
+];
+
+function buildShop() {
+  const w = SHOP_ROWS[0].length, h = SHOP_ROWS.length;
+  const tiles = new Uint8Array(w * h);
+  const meta = {};                      // "x,y" -> {type, idx}
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const ch = SHOP_ROWS[y][x];
+    const i = y * w + x;
+    let t = TL.FLOOR;
+    if (ch === "#") t = TL.SOLID;
+    else if (ch === "A") { t = TL.SOLID; meta[x+","+y] = {type:"station", st:"alch"}; }
+    else if (ch === "F") { t = TL.SOLID; meta[x+","+y] = {type:"station", st:"forge"}; }
+    else if (ch === "N") { t = TL.SOLID; meta[x+","+y] = {type:"station", st:"ench"}; }
+    else if (ch >= "1" && ch <= "9") { t = TL.SOLID; meta[x+","+y] = {type:"shelf", idx:+ch - 1}; }
+    else if (ch === "C") { t = TL.SOLID; meta[x+","+y] = {type:"ledger"}; }
+    else if (ch === "B") { t = TL.DOOR;  meta[x+","+y] = {type:"toForest"}; }
+    else if (ch === "V") { t = TL.DOOR;  meta[x+","+y] = {type:"toCave"}; }
+    else if (ch === "D") { t = TL.DOOR;  meta[x+","+y] = {type:"street"}; }
+    tiles[i] = t;
+  }
+  return {w, h, tiles, meta, kind:"shop",
+          home:{x:9, y:13}, doorIn:{x:9, y:14}};
+}
+
+/* --- Outdoor / underground maps ---------------------------------------- */
+/* Zone material pools. Deep halves need an unlock to pass the gate. */
+const POOLS = {
+  forestA: ["sunleaf","sunleaf","sunleaf","capshroom","capshroom","copper","copper"],
+  forestB: ["duskpetal","duskpetal","duskpetal","glowcap","glowcap","iron","iron","sunleaf","copper"],
+  caveA:   ["emberroot","emberroot","emberroot","bittercap","bittercap","silver","silver","iron"],
+  caveB:   ["frostbloom","frostbloom","dreamcap","dreamcap","mythril","mythril",
+            "moonlily","soulcap","voidstone"],
+};
+const CRIT_DROP = {forestA:"slimegel", forestB:"batwing", caveA:"beetleshell", caveB:"shadowcore"};
+const CRIT_ART  = {slimegel:"slime", batwing:"bat", beetleshell:"beetle", wispdust:"wisp", shadowcore:"shade"};
+
+function genMap(seed, w, h, poolA, poolB, kind) {
+  const rnd = mulberry32(seed);
+  const tiles = new Uint8Array(w * h);
+  const I = (x, y) => y * w + x;
+
+  for (let i = 0; i < w * h; i++) tiles[i] = TL.SOLID;
+  // Carve a lattice of corridors so everything stays connected.
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    if (x % 4 === 1 || y % 4 === 1) tiles[I(x, y)] = TL.FLOOR;
+  }
+  // Open up random rooms between the corridors.
+  for (let k = 0; k < (w * h) / 26; k++) {
+    const cx = 2 + ((rnd() * (w - 4)) | 0), cy = 2 + ((rnd() * (h - 4)) | 0);
+    const rw = 1 + ((rnd() * 2) | 0), rh = 1 + ((rnd() * 2) | 0);
+    for (let y = cy - rh; y <= cy + rh; y++) for (let x = cx - rw; x <= cx + rw; x++) {
+      if (x > 0 && y > 0 && x < w - 1 && y < h - 1) tiles[I(x, y)] = TL.FLOOR;
+    }
+  }
+  const midY = h >> 1;
+  const dx = w >> 1;
+  // Main east-west road (two tiles tall) guarantees a clear route.
+  for (let x = 1; x < w - 1; x++) { tiles[I(x, midY)] = TL.FLOOR; tiles[I(x, midY - 1)] = TL.FLOOR; }
+  // Divider wall between the near half and the deep half, with one gate.
+  for (let y = 1; y < h - 1; y++) tiles[I(dx, y)] = TL.SOLID;
+  tiles[I(dx, midY)] = TL.GATE;
+  // Entrance back to the shop.
+  const home = {x:1, y:midY};
+  tiles[I(home.x, home.y)] = TL.HOME;
+  tiles[I(2, midY)] = TL.FLOOR;
+
+  // Decorative path around the entrance.
+  for (let y = midY - 1; y <= midY; y++) for (let x = 1; x <= 3; x++) {
+    if (tiles[I(x, y)] === TL.FLOOR) tiles[I(x, y)] = TL.PATH;
+  }
+
+  // Reachability (gate counts as passable so deep content still gets placed).
+  const reach = new Uint8Array(w * h);
+  const q = [I(home.x, home.y)]; reach[q[0]] = 1;
+  while (q.length) {
+    const i = q.pop(), x = i % w, y = (i / w) | 0;
+    const nb = [[x+1,y],[x-1,y],[x,y+1],[x,y-1]];
+    for (const [nx, ny] of nb) {
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const j = I(nx, ny);
+      if (reach[j] || tiles[j] === TL.SOLID) continue;
+      reach[j] = 1; q.push(j);
+    }
+  }
+
+  // Nodes sit on solid tiles that touch reachable floor.
+  const nodes = [];
+  const candA = [], candB = [];
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    if (x === dx) continue;
+    if (tiles[I(x, y)] !== TL.SOLID) continue;
+    const touches = [[x+1,y],[x-1,y],[x,y+1],[x,y-1]].some(([nx, ny]) =>
+      nx > 0 && ny > 0 && nx < w - 1 && ny < h - 1 && reach[I(nx, ny)]);
+    if (!touches) continue;
+    (x < dx ? candA : candB).push({x, y});
+  }
+  const place = (cands, pool, count) => {
+    for (let k = cands.length - 1; k > 0; k--) {
+      const j = (rnd() * (k + 1)) | 0; const tmp = cands[k]; cands[k] = cands[j]; cands[j] = tmp;
+    }
+    const picked = [];
+    for (const c of cands) {
+      if (picked.length >= count) break;
+      if (picked.some(p => Math.abs(p.x - c.x) + Math.abs(p.y - c.y) < 3)) continue;
+      picked.push(c);
+    }
+    for (const p of picked) nodes.push({x:p.x, y:p.y, m:pool[(rnd() * pool.length) | 0]});
+  };
+  place(candA, poolA, 20);
+  place(candB, poolB, 20);
+
+  // Creatures wander the reachable floor.
+  const crits = [];
+  const floors = [];
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++)
+    if (reach[I(x, y)] && tiles[I(x, y)] !== TL.HOME) floors.push({x, y});
+  const addCrits = (half, dropMat, count) => {
+    let tries = 0;
+    let n = 0;
+    while (n < count && tries < 900) {
+      tries++;
+      const f = floors[(rnd() * floors.length) | 0];
+      if (!f) break;
+      if (half === 0 && f.x >= dx) continue;
+      if (half === 1 && f.x <= dx) continue;
+      if (Math.abs(f.x - home.x) + Math.abs(f.y - home.y) < 4) continue;
+      crits.push({x:f.x * T + T / 2, y:f.y * T + T / 2, d:0, cd:0, m:dropMat,
+                  vx:0, vy:0, wait:rnd() * 2});
+      n++;
+    }
+  };
+  addCrits(0, CRIT_DROP[kind === "forest" ? "forestA" : "caveA"], 7);
+  addCrits(1, CRIT_DROP[kind === "forest" ? "forestB" : "caveB"], 7);
+  if (kind === "cave") for (const c of crits) if (c.x > dx * T) c.m = (rnd() < 0.5 ? "wispdust" : "shadowcore");
+
+  const nodeAt = {};
+  nodes.forEach((n, i) => { nodeAt[n.x + "," + n.y] = i; });
+
+  return {w, h, tiles, nodes, nodeAt, crits, home, dx, midY, kind, meta:{}};
+}
+
+const MAPS = {
+  shop:   buildShop(),
+  forest: genMap(20260722, 34, 24, POOLS.forestA, POOLS.forestB, "forest"),
+  cave:   genMap(778811,   30, 22, POOLS.caveA,   POOLS.caveB,   "cave"),
+};
+MAPS.forest.name = ["THE GLADE", "DEEP WOOD"];
+MAPS.cave.name   = ["THE CAVERN", "DEEP CAVERN"];
+MAPS.forest.gateUnlock = "deepForest";
+MAPS.cave.gateUnlock   = "deepCave";
+
+/* Runtime creature lists (positions are persisted in S.crit). */
+const crits = {forest: MAPS.forest.crits, cave: MAPS.cave.crits};
+function applySavedCritters() {
+  for (const z of ["forest", "cave"]) {
+    const saved = S.crit[z];
+    if (!Array.isArray(saved)) continue;
+    for (let i = 0; i < crits[z].length && i < saved.length; i++) {
+      const s = saved[i];
+      if (!s || typeof s.x !== "number") continue;
+      crits[z][i].x = s.x; crits[z][i].y = s.y;
+      crits[z][i].cd = +s.cd || 0; crits[z][i].d = s.d | 0;
+    }
+  }
+}
+function syncCritters() {
+  for (const z of ["forest", "cave"]) {
+    S.crit[z] = crits[z].map(c => ({x:Math.round(c.x), y:Math.round(c.y),
+                                    cd:Math.round(c.cd * 10) / 10, d:c.d}));
+  }
+}
+
+function curMap() { return MAPS[S.zone]; }
+function tileAt(m, x, y) {
+  if (x < 0 || y < 0 || x >= m.w || y >= m.h) return TL.SOLID;
+  return m.tiles[y * m.w + x];
+}
+function isSolid(m, x, y) {
+  const t = tileAt(m, x, y);
+  if (t === TL.SOLID) return true;
+  if (t === TL.GATE) return !S.unlocks[m.gateUnlock];
+  return false;
+}
+function zoneHalf() {
+  const m = curMap();
+  if (m.kind === "shop") return 0;
+  return (P.x / T) > m.dx ? 1 : 0;
+}
+function zoneName() {
+  const m = curMap();
+  if (m.kind === "shop") return "BRAMBLE & CO.";
+  return m.name[zoneHalf()];
+}
+
+/* ============================ 5. PLAYER ================================= */
+
+const P = {x:0, y:0, dir:0, af:0, moving:false, stun:0, kbx:0, kby:0};
+const PW = 16, PH = 12;   // collision box (feet), centred on P
+
+function setZone(zone, at) {
+  S.pos[S.zone] = {x:Math.round(P.x), y:Math.round(P.y)};
+  S.zone = zone;
+  const m = MAPS[zone];
+  let p = at;
+  if (!p) {
+    p = S.pos[zone];
+    if (!p) p = {x:m.home.x * T + T / 2, y:m.home.y * T + T / 2};
+  }
+  P.x = p.x; P.y = p.y; P.stun = 0;
+  S.pos[zone] = {x:Math.round(P.x), y:Math.round(P.y)};
+  if (S.gather && S.gather.zone !== zone) gatherActive = false;
+  saveNow();
+}
+
+/* Doorways always place you just inside the destination, never at a stale
+   saved position, so you can never arrive standing inside scenery. */
+function enterZone(zone) {
+  const m = MAPS[zone];
+  setZone(zone, {x:2 * T + T / 2, y:m.midY * T + T / 2});
+  if (zone === "forest") { tutFire("forest"); toast("THE GLADE", C.leaf); }
+  else toast("THE CAVERN", C.blue);
+}
+function goHome() {
+  const back = S.zone === "cave" ? {x:10 * T + T / 2, y:1 * T + T / 2}
+                                 : {x:3 * T + T / 2,  y:1 * T + T / 2};
+  setZone("shop", back);
+  lastTX = Math.floor(P.x / T); lastTY = Math.floor(P.y / T);
+  tutFire("home");
+  toast("HOME AGAIN", C.amberL);
+}
+
+function collide(nx, ny) {
+  const m = curMap();
+  const hx = PW / 2, hy = PH / 2;
+  const x0 = Math.floor((nx - hx) / T), x1 = Math.floor((nx + hx - 1) / T);
+  const y0 = Math.floor((ny - hy) / T), y1 = Math.floor((ny + hy - 1) / T);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++)
+    if (isSolid(m, x, y)) return true;
+  return false;
+}
+
+function tryMove(dx, dy) {
+  if (dx) { const nx = P.x + dx; if (!collide(nx, P.y)) P.x = nx; }
+  if (dy) { const ny = P.y + dy; if (!collide(P.x, ny)) P.y = ny; }
+}
+
+/* --- Inventory helpers -------------------------------------------------- */
+function addMat(id, n) { S.mats[id] = (S.mats[id] || 0) + n; }
+function haveMat(id)   { return S.mats[id] || 0; }
+function addGood(id, n) { S.goods[id] = (S.goods[id] || 0) + n; }
+function canCraft(r) {
+  for (const k in r.g) if (haveMat(k) < r.g[k]) return false;
+  return true;
+}
+function recipeUnlocked(r) { return r.t === 1 || S.unlocks["tier" + r.t]; }
+
+/* --- Gathering ---------------------------------------------------------- */
+let gatherActive = false;
+const GATHER_TIME = 1.8;
+const REGROW = 26;      // seconds of play time before a node comes back
+
+function nodeReady(zone, idx) { return !(S.nodes[zone] && S.nodes[zone][idx] > 0); }
+
+function interactTarget() {
+  const m = curMap();
+  const cx = P.x, cy = P.y;
+  if (m.kind === "shop") {
+    // Nearest interactable shop fixture within reach.
+    let best = null, bd = 1e9;
+    for (const key in m.meta) {
+      const [tx, ty] = key.split(",").map(Number);
+      const d = Math.hypot(cx - (tx * T + T / 2), cy - (ty * T + T / 2));
+      if (d < 44 && d < bd) { bd = d; best = Object.assign({tx, ty}, m.meta[key]); }
+    }
+    // Customers take priority when standing right next to one.
+    for (const c of S.cust) {
+      const d = Math.hypot(cx - c.x, cy - c.y);
+      if (d < 40 && d < bd) { bd = d; best = {type:"customer", cust:c}; }
+    }
+    return best;
+  }
+  let best = null, bd = 1e9;
+  for (let i = 0; i < m.nodes.length; i++) {
+    const n = m.nodes[i];
+    const d = Math.hypot(cx - (n.x * T + T / 2), cy - (n.y * T + T / 2));
+    if (d < 46 && d < bd) { bd = d; best = {type:"node", idx:i, node:n}; }
+  }
+  const list = crits[S.zone];
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const d = Math.hypot(cx - c.x, cy - c.y);
+    if (d < 40 && d < bd) { bd = d; best = {type:"crit", idx:i, crit:c}; }
+  }
+  // The doorway home.
+  const hd = Math.hypot(cx - (m.home.x * T + T / 2), cy - (m.home.y * T + T / 2));
+  if (hd < 30 && hd < bd) best = {type:"home"};
+  return best;
+}
+
+function startGather(kind, idx) {
+  const g = S.gather;
+  if (g && g.zone === S.zone && g.kind === kind && g.idx === idx) {
+    gatherActive = !gatherActive;              // press again to pause / resume
+  } else {
+    S.gather = {zone:S.zone, kind, idx, t:0};
+    gatherActive = true;
+  }
+  saveNow();
+}
+
+function finishGather() {
+  const g = S.gather;
+  const m = MAPS[g.zone];
+  if (g.kind === "node") {
+    const n = m.nodes[g.idx];
+    const amt = 1 + ((Math.random() * 2.4) | 0);
+    addMat(n.m, amt);
+    toast("+" + amt + " " + MATS[n.m].n, MATS[n.m].col);
+    S.nodes[g.zone][g.idx] = REGROW;
+  } else {
+    const c = crits[g.zone][g.idx];
+    addMat(c.m, 1);
+    toast("+1 " + MATS[c.m].n, MATS[c.m].col);
+    c.cd = 22;
+  }
+  S.gather = null; gatherActive = false;
+  tutFire("gather");
+  saveNow();
+}
+
+/* --- Crafting ----------------------------------------------------------- */
+function beginCraft(r) {
+  if (S.crafting[r.st]) return;
+  if (!canCraft(r) || !recipeUnlocked(r)) return;
+  for (const k in r.g) { S.mats[k] -= r.g[k]; if (S.mats[k] <= 0) delete S.mats[k]; }
+  S.crafting[r.st] = {r:r.id, t:0};
+  toast("CRAFTING " + r.n, C.amberL);
+  saveNow();
+}
+function cancelCraft(st) {
+  const c = S.crafting[st];
+  if (!c) return;
+  const r = RECBY[c.r];
+  for (const k in r.g) addMat(k, r.g[k]);
+  S.crafting[st] = null;
+  toast("MATERIALS RETURNED", C.dim);
+  saveNow();
+}
+function craftTick(dt) {
+  for (const st in S.crafting) {
+    const c = S.crafting[st];
+    if (!c) continue;
+    const r = RECBY[c.r];
+    c.t += dt;
+    markDirty();
+    if (c.t >= CRAFT_TIME[r.t]) {
+      addGood(r.id, 1);
+      S.crafting[st] = null;
+      toast(r.n + " READY!", C.gold);
+      tutFire("crafted");
+      saveNow();
+    }
+  }
+}
+
+/* ======================= 6. SHOP ENTITIES (CUSTOMERS) =================== */
+
+const CUST_SKINS = [
+  {robe:"#5d3b84", trim:"#ffb43c", hair:"#3a2150"},
+  {robe:"#2c5f39", trim:"#ffd98a", hair:"#4b3020"},
+  {robe:"#7a3a9a", trim:"#6fc4de", hair:"#100818"},
+  {robe:"#c9761f", trim:"#f7e7cf", hair:"#4b3020"},
+  {robe:"#33205a", trim:"#d1465c", hair:"#77708c"},
+  {robe:"#443d5a", trim:"#6cbf5e", hair:"#c9761f"},
+];
+
+function maxCustomerTier() {
+  const e = S.totalEarned;
+  if (e > 9000) return 5;
+  if (e > 3000) return 4;
+  if (e > 900)  return 3;
+  if (e > 220)  return 2;
+  return 1;
+}
+
+function spawnCustomer() {
+  if (S.cust.length >= 3) return;
+  const m = MAPS.shop;
+  const q = QUESTS[(Math.random() * QUESTS.length) | 0];
+  const c = {
+    x: m.doorIn.x * T + T / 2, y: m.doorIn.y * T + T / 2 + 8,
+    dir:3, af:0, skin:(Math.random() * CUST_SKINS.length) | 0,
+    want:q.want, dest:q.dest, line:q.line,
+    tier: Math.min(maxCustomerTier(), 1 + ((Math.random() * maxCustomerTier()) | 0)),
+    state:"walk", timer:0, path:null, shelf:-1, visits:0, chatted:false, said:false,
+  };
+  S.cust.push(c);
+  pickCustomerGoal(c);
+  markDirty();
+}
+
+/* BFS across the shop floor -> list of tile centres. */
+function shopPath(fromTile, toTile) {
+  const m = MAPS.shop;
+  const start = fromTile.y * m.w + fromTile.x, goal = toTile.y * m.w + toTile.x;
+  if (start === goal) return [];
+  const prev = new Int32Array(m.w * m.h).fill(-1);
+  const seen = new Uint8Array(m.w * m.h);
+  const q = [start]; seen[start] = 1;
+  let head = 0;
+  while (head < q.length) {
+    const i = q[head++];
+    if (i === goal) break;
+    const x = i % m.w, y = (i / m.w) | 0;
+    const nb = [[x+1,y],[x-1,y],[x,y+1],[x,y-1]];
+    for (const [nx, ny] of nb) {
+      if (nx < 0 || ny < 0 || nx >= m.w || ny >= m.h) continue;
+      const j = ny * m.w + nx;
+      if (seen[j]) continue;
+      const t = m.tiles[j];
+      if (t === TL.SOLID) continue;
+      seen[j] = 1; prev[j] = i; q.push(j);
+    }
+  }
+  if (!seen[goal]) return null;
+  const out = [];
+  let cur = goal;
+  while (cur !== start && cur !== -1) {
+    out.push({x:(cur % m.w) * T + T / 2, y:((cur / m.w) | 0) * T + T / 2});
+    cur = prev[cur];
+  }
+  out.reverse();
+  return out;
+}
+
+function shelfStandTile(idx) {
+  const m = MAPS.shop;
+  for (const key in m.meta) {
+    const mt = m.meta[key];
+    if (mt.type !== "shelf" || mt.idx !== idx) continue;
+    const [x, y] = key.split(",").map(Number);
+    for (const [nx, ny] of [[x, y+1], [x, y-1], [x-1, y], [x+1, y]]) {
+      if (tileAt(m, nx, ny) === TL.FLOOR) return {x:nx, y:ny};
+    }
+  }
+  return null;
+}
+
+function pickCustomerGoal(c) {
+  const stocked = [];
+  for (let i = 0; i < S.shelvesOpen; i++) if (S.shelves[i].item && S.shelves[i].qty > 0) stocked.push(i);
+  const fromTile = {x:Math.floor(c.x / T), y:Math.floor(c.y / T)};
+  if (stocked.length && c.visits < 3) {
+    const idx = stocked[(Math.random() * stocked.length) | 0];
+    const stand = shelfStandTile(idx);
+    if (stand) {
+      const p = shopPath(fromTile, stand);
+      if (p) { c.path = p; c.shelf = idx; c.state = "walk"; return; }
+    }
+  }
+  // Nothing to browse (or done browsing) -> stroll out. Never angry.
+  const p = shopPath(fromTile, MAPS.shop.doorIn);
+  c.path = p || [];
+  c.shelf = -1;
+  c.state = "leave";
+}
+
+function saleChance(price, val, match) {
+  let r = price / val;
+  if (match) r /= 1.35;
+  let ch;
+  if (r <= 0.9) ch = 0.95;
+  else if (r <= 1.1) ch = 0.85;
+  else if (r <= 1.4) ch = 0.85 - (r - 1.1) / 0.3 * 0.45;
+  else if (r <= 1.8) ch = 0.40 - (r - 1.4) / 0.4 * 0.30;
+  else if (r <= 2.4) ch = 0.10 - (r - 1.8) / 0.6 * 0.07;
+  else ch = 0.02;
+  return Math.max(0.02, ch);
+}
+
+function customerBrowse(c) {
+  const sh = S.shelves[c.shelf];
+  c.visits++;
+  if (!sh || !sh.item || sh.qty <= 0) { floatText(c.x, c.y - 26, "HMM", C.dim); pickCustomerGoal(c); return; }
+  const r = RECBY[sh.item];
+  if (r.t > c.tier) {
+    floatText(c.x, c.y - 26, "TOO RICH", C.lilac);
+    pickCustomerGoal(c);
+    return;
+  }
+  const match = r.tag === c.want;
+  if (Math.random() < saleChance(sh.price, r.val, match)) {
+    sh.qty--;
+    const paid = sh.price;
+    S.money += paid;
+    S.totalEarned += paid;
+    S.sold++;
+    if (sh.qty <= 0) { sh.item = null; sh.price = 0; }
+    floatText(c.x, c.y - 26, "+" + paid + "G", C.gold);
+    toast("SOLD " + r.n + " FOR " + paid + "G", C.gold);
+    tutFire("sold");
+    saveNow();
+  } else {
+    floatText(c.x, c.y - 26, "MAYBE NOT", C.dim);
+  }
+  pickCustomerGoal(c);
+}
+
+function updateCustomers(dt) {
+  if (S.zone !== "shop") return;
+  S.spawnIn -= dt;
+  const wantFast = !S.seenTutorial && S.tutStep >= 8;
+  if (S.spawnIn <= 0) {
+    spawnCustomer();
+    S.spawnIn = wantFast ? 4 + Math.random() * 3 : 7 + Math.random() * 8;
+    markDirty();
+  }
+  for (let i = S.cust.length - 1; i >= 0; i--) {
+    const c = S.cust[i];
+    if (screen === "dialog" && dialog && dialog.cust === c) { c.af = 0; continue; }
+    if (c.state === "browse") {
+      c.timer -= dt;
+      if (c.timer <= 0) customerBrowse(c);
+      continue;
+    }
+    // Walking (either to a shelf or to the door).
+    if (!c.path || !c.path.length) {
+      if (c.state === "leave") { S.cust.splice(i, 1); markDirty(); continue; }
+      c.state = "browse"; c.timer = 2.2 + Math.random() * 2.2; continue;
+    }
+    const tgt = c.path[0];
+    const dx = tgt.x - c.x, dy = tgt.y - c.y;
+    const d = Math.hypot(dx, dy);
+    const sp = 42 * dt;
+    if (d <= sp) { c.x = tgt.x; c.y = tgt.y; c.path.shift(); }
+    else {
+      c.x += dx / d * sp; c.y += dy / d * sp;
+      c.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 2 : 1) : (dy > 0 ? 0 : 3);
+    }
+    c.af += dt * 7;
+    markDirty();
+  }
+}
+
+/* ============================ 7. UPDATE LOOP ============================ */
+
+let screen = "world";      // world | craft | shelf | ledger | book | bag | help | dialog
+let uiCtx = {};            // per-screen scratch (selection, scroll, station id...)
+let dialog = null;
+const toasts = [];
+const floats = [];
+
+function toast(msg, col) { toasts.push({msg, col:col || C.cream, t:2.6}); if (toasts.length > 4) toasts.shift(); }
+function floatText(x, y, msg, col) { floats.push({x, y, msg, col:col || C.cream, t:1.4}); }
+
+/* The banner only lives on the world screen, so when a menu opens mid-tutorial
+   we repeat the current step as a toast that stays readable over the panel. */
+function tutNudge() {
+  if (S.seenTutorial) return;
+  const step = TUT[S.tutStep];
+  if (step) toast(step.t.join(" "), C.amberL);
+}
+
+function tutFire(ev) {
+  if (S.seenTutorial) return;
+  const step = TUT[S.tutStep];
+  if (!step || step.ev !== ev) return;
+  S.tutStep++;
+  if (S.tutStep >= TUT.length) {
+    S.seenTutorial = true;
+    toast("TUTORIAL COMPLETE - PRESS H FOR HELP", C.gold);
+  }
+  saveNow();
+}
+
+const keys = {};
+let lastTX = -1, lastTY = -1, wasMoving = false;
+
+function update(dt) {
+  craftTick(dt);
+
+  // Node regrowth (only while the tab is open).
+  for (const z of ["forest", "cave"]) {
+    const map = S.nodes[z];
+    for (const k in map) {
+      map[k] -= dt;
+      if (map[k] <= 0) { delete map[k]; markDirty(); }
+    }
+  }
+  // Creature cooldowns + wander.
+  for (const z of ["forest", "cave"]) {
+    for (const c of crits[z]) {
+      if (c.cd > 0) c.cd = Math.max(0, c.cd - dt);
+      if (z !== S.zone) continue;
+      c.wait -= dt;
+      if (c.wait <= 0) {
+        c.wait = 1.2 + Math.random() * 2.4;
+        const a = Math.random() * Math.PI * 2;
+        c.vx = Math.cos(a) * 14; c.vy = Math.sin(a) * 14;
+        if (Math.random() < 0.35) { c.vx = 0; c.vy = 0; }
+      }
+      const m = MAPS[z];
+      const nx = c.x + c.vx * dt, ny = c.y + c.vy * dt;
+      if (!isSolid(m, Math.floor(nx / T), Math.floor(c.y / T))) c.x = nx; else c.vx *= -1;
+      if (!isSolid(m, Math.floor(c.x / T), Math.floor(ny / T))) c.y = ny; else c.vy *= -1;
+      if (Math.abs(c.vx) > Math.abs(c.vy)) c.d = c.vx > 0 ? 2 : 1;
+      else if (c.vy) c.d = c.vy > 0 ? 0 : 3;
+    }
+  }
+
+  updateCustomers(dt);
+
+  for (let i = toasts.length - 1; i >= 0; i--) { toasts[i].t -= dt; if (toasts[i].t <= 0) toasts.splice(i, 1); }
+  for (let i = floats.length - 1; i >= 0; i--) { floats[i].t -= dt; floats[i].y -= dt * 14; if (floats[i].t <= 0) floats.splice(i, 1); }
+
+  if (screen !== "world" && screen !== "dialog") { P.moving = false; return; }
+
+  // --- player movement ---
+  if (P.stun > 0) {
+    P.stun -= dt;
+    tryMove(P.kbx * dt, P.kby * dt);
+    P.kbx *= 0.86; P.kby *= 0.86;
+    P.moving = false;
+  } else if (screen === "world") {
+    let dx = 0, dy = 0;
+    if (keys.left) dx -= 1;
+    if (keys.right) dx += 1;
+    if (keys.up) dy -= 1;
+    if (keys.down) dy += 1;
+    if (dx || dy) {
+      const len = Math.hypot(dx, dy);
+      const sp = 84 * dt;
+      tryMove(dx / len * sp, dy / len * sp);
+      P.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 2 : 1) : (dy > 0 ? 0 : 3);
+      P.af += dt * 8;
+      P.moving = true;
+      if (S.gather) gatherActive = false;
+      tutFire("move");
+    } else P.moving = false;
+  }
+
+  // Bump into a creature: a nudge and a brief stumble. Never fatal.
+  if (S.zone !== "shop" && P.stun <= 0) {
+    for (const c of crits[S.zone]) {
+      const dx = P.x - c.x, dy = P.y - c.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 15) {
+        const a = d < 0.01 ? 0 : 1;
+        P.kbx = a ? dx / d * 110 : 90; P.kby = a ? dy / d * 110 : 0;
+        P.stun = 0.35;
+        gatherActive = false;
+        floatText(P.x, P.y - 30, "OOF", C.lilac);
+        break;
+      }
+    }
+  }
+
+  // --- gathering ---
+  if (gatherActive && S.gather && S.gather.zone === S.zone) {
+    const g = S.gather;
+    let ok = true;
+    if (g.kind === "node") {
+      const n = MAPS[g.zone].nodes[g.idx];
+      if (!n || !nodeReady(g.zone, g.idx)) ok = false;
+      else if (Math.hypot(P.x - (n.x * T + T / 2), P.y - (n.y * T + T / 2)) > 52) ok = false;
+    } else {
+      const c = crits[g.zone][g.idx];
+      if (!c || c.cd > 0) ok = false;
+      else if (Math.hypot(P.x - c.x, P.y - c.y) > 48) ok = false;
+    }
+    if (!ok) { gatherActive = false; }
+    else {
+      g.t += dt;
+      markDirty();
+      if (g.t >= GATHER_TIME) finishGather();
+    }
+  }
+
+  // --- doorways / exits ---
+  if (screen === "world" && P.stun <= 0) {
+    const m = curMap();
+    const tx = Math.floor(P.x / T), ty = Math.floor(P.y / T);
+    if (m.kind === "shop") {
+      const mt = m.meta[tx + "," + ty];
+      if (mt && mt.type === "toForest") { enterZone("forest"); }
+      else if (mt && mt.type === "toCave") {
+        if (S.unlocks.cave) enterZone("cave");
+        else { P.y += 22; toast("THE HATCH IS BOARDED SHUT", C.dim); }
+      }
+    } else if (tileAt(m, tx, ty) === TL.HOME) {
+      goHome();
+    }
+
+    // Position saving: throttled while moving, immediate on tile change / stop.
+    if (tx !== lastTX || ty !== lastTY) { lastTX = tx; lastTY = ty; saveNow(); }
+    else if (P.moving) markDirty();
+    else if (wasMoving && !P.moving) saveNow();
+    wasMoving = P.moving;
+  }
+}
+
+/* ============================ 8. WORLD RENDER =========================== */
+
+const cam = {x:0, y:0};
+
+function updateCam() {
+  const m = curMap();
+  const mw = m.w * T, mh = m.h * T;
+  cam.x = Math.round(Math.max(0, Math.min(mw - W, P.x - W / 2)));
+  cam.y = Math.round(Math.max(0, Math.min(mh - H, P.y - H / 2)));
+  if (mw < W) cam.x = Math.round((mw - W) / 2);
+  if (mh < H) cam.y = Math.round((mh - H) / 2);
+}
+
+function drawTileShop(x, y, t, sx, sy) {
+  if (t === TL.SOLID) {
+    PX.px(ctx, sx, sy, T, T, C.night);
+    PX.px(ctx, sx, sy + T - 6, T, 6, C.deep);
+    if ((x * 7 + y * 3) % 5 === 0) { PX.px(ctx, sx + 12, sy + 8, 8, 12, C.amberD); PX.px(ctx, sx + 14, sy + 4, 4, 5, C.amber); }
+    return;
+  }
+  const a = (x + y) % 2 === 0;
+  PX.px(ctx, sx, sy, T, T, a ? "#3b2750" : "#34224a");
+  PX.px(ctx, sx, sy + T - 2, T, 2, "#2b1c3f");
+  if (t === TL.DOOR) {
+    PX.px(ctx, sx, sy, T, T, C.brownD);
+    PX.px(ctx, sx + 4, sy + 4, T - 8, T - 4, C.brown);
+    PX.px(ctx, sx + T - 11, sy + 16, 3, 3, C.amber);
+  }
+}
+
+function drawTileOutdoor(m, x, y, t, sx, sy) {
+  const forest = m.kind === "forest";
+  const g1 = forest ? "#2f5b3a" : "#2a1c3a";
+  const g2 = forest ? "#356543" : "#241634";
+  if (t === TL.SOLID) {
+    if (forest) {
+      PX.px(ctx, sx, sy, T, T, g2);
+      PX.px(ctx, sx + 13, sy + 18, 6, 14, C.brownD);
+      PX.px(ctx, sx + 3, sy + 2, 26, 18, "#25482f");
+      PX.px(ctx, sx + 6, sy + 5, 20, 12, "#31633e");
+      PX.px(ctx, sx + 10, sy + 7, 10, 6, "#3d7a4a");
+    } else {
+      PX.px(ctx, sx, sy, T, T, "#191026");
+      PX.px(ctx, sx + 2, sy + 2, 28, 26, "#221632");
+      PX.px(ctx, sx + 6, sy + 6, 12, 10, "#2c1d40");
+      if ((x * 5 + y * 11) % 7 === 0) PX.px(ctx, sx + 20, sy + 14, 5, 9, C.lilac);
+    }
+    return;
+  }
+  const a = (x * 3 + y * 5) % 3 === 0;
+  PX.px(ctx, sx, sy, T, T, a ? g1 : g2);
+  if (t === TL.PATH) { PX.px(ctx, sx, sy, T, T, forest ? "#5a4630" : "#3a2b48"); }
+  if (t === TL.HOME) {
+    PX.px(ctx, sx, sy, T, T, C.brownD);
+    PX.px(ctx, sx + 3, sy + 2, T - 6, T - 2, C.brown);
+    PX.px(ctx, sx + 8, sy + 6, 16, 20, C.deep);
+    PX.px(ctx, sx + 20, sy + 16, 3, 3, C.amber);
+  }
+  if (t === TL.GATE) {
+    const open = S.unlocks[m.gateUnlock];
+    if (open) { PX.px(ctx, sx, sy, T, T, forest ? "#5a4630" : "#3a2b48"); }
+    else {
+      PX.px(ctx, sx, sy, T, T, forest ? "#24402c" : "#191026");
+      for (let i = 0; i < 4; i++) PX.px(ctx, sx + 2, sy + 3 + i * 8, T - 4, 4, forest ? "#4a3a24" : C.stoneD);
+      PX.px(ctx, sx + 12, sy + 12, 8, 8, C.amberD);
+    }
+  }
+  if (forest && t === TL.FLOOR && (x * 13 + y * 7) % 11 === 0) PX.px(ctx, sx + 12, sy + 14, 4, 4, "#3d7a4a");
+}
+
+function drawNode(n, idx, sx, sy) {
+  const mat = MATS[n.m];
+  const ready = nodeReady(S.zone, idx);
+  const forest = curMap().kind === "forest";
+  // Clear the scenery tile underneath so the node always reads clearly.
+  PX.px(ctx, sx, sy, T, T, forest ? "#2f5b3a" : "#2a1c3a");
+  PX.px(ctx, sx, sy + T - 3, T, 3, forest ? "#25482f" : "#1f1430");
+  if (!ready) {
+    PX.px(ctx, sx + 8, sy + 18, 16, 10, C.stoneD);
+    PX.px(ctx, sx + 11, sy + 21, 10, 5, forest ? C.brownD : "#191026");
+    return;
+  }
+  if (mat.cat === "herb") {
+    PX.px(ctx, sx + 14, sy + 16, 4, 12, C.greenD);
+    PX.px(ctx, sx + 6, sy + 12, 8, 6, C.green);
+    PX.px(ctx, sx + 18, sy + 12, 8, 6, C.green);
+    PX.px(ctx, sx + 11, sy + 5, 10, 9, mat.col);
+    PX.px(ctx, sx + 14, sy + 2, 4, 4, C.amberL);
+  } else if (mat.cat === "ore") {
+    PX.px(ctx, sx + 4, sy + 10, 24, 18, C.stone);
+    PX.px(ctx, sx + 7, sy + 13, 18, 12, C.stoneD);
+    PX.px(ctx, sx + 10, sy + 15, 5, 5, mat.col);
+    PX.px(ctx, sx + 18, sy + 18, 6, 6, mat.col);
+    PX.px(ctx, sx + 16, sy + 12, 3, 3, C.white);
+  } else if (mat.cat === "shrm") {
+    PX.px(ctx, sx + 13, sy + 16, 6, 12, C.cream);
+    PX.px(ctx, sx + 5, sy + 6, 22, 11, mat.col);
+    PX.px(ctx, sx + 9, sy + 3, 14, 5, mat.col);
+    PX.px(ctx, sx + 10, sy + 9, 4, 4, C.white);
+    PX.px(ctx, sx + 18, sy + 11, 3, 3, C.white);
+  } else {
+    PX.px(ctx, sx + 6, sy + 12, 20, 16, mat.col);
+    PX.px(ctx, sx + 10, sy + 16, 4, 4, C.ink);
+  }
+}
+
+function drawCrit(c, sx, sy) {
+  const art = CRIT_ART[c.m] || "slime";
+  const dim = c.cd > 0;
+  const col = dim ? C.stoneD : MATS[c.m].col;
+  if (art === "slime") {
+    PX.px(ctx, sx - 10, sy - 8, 20, 14, col);
+    PX.px(ctx, sx - 7, sy - 12, 14, 5, col);
+    if (!dim) { PX.px(ctx, sx - 6, sy - 6, 3, 3, C.ink); PX.px(ctx, sx + 3, sy - 6, 3, 3, C.ink); }
+  } else if (art === "bat") {
+    PX.px(ctx, sx - 5, sy - 10, 10, 10, col);
+    PX.px(ctx, sx - 14, sy - 9, 9, 5, col);
+    PX.px(ctx, sx + 5, sy - 9, 9, 5, col);
+    if (!dim) { PX.px(ctx, sx - 3, sy - 7, 2, 2, C.red); PX.px(ctx, sx + 1, sy - 7, 2, 2, C.red); }
+  } else if (art === "beetle") {
+    PX.px(ctx, sx - 9, sy - 11, 18, 13, col);
+    PX.px(ctx, sx - 2, sy - 11, 4, 13, C.brownD);
+    PX.px(ctx, sx - 6, sy - 14, 12, 4, C.brownD);
+    if (!dim) PX.px(ctx, sx - 4, sy - 16, 8, 2, C.amber);
+  } else if (art === "wisp") {
+    PX.px(ctx, sx - 6, sy - 16, 12, 12, col);
+    PX.px(ctx, sx - 3, sy - 19, 6, 4, C.white);
+    PX.px(ctx, sx - 9, sy - 12, 3, 4, col);
+    PX.px(ctx, sx + 6, sy - 12, 3, 4, col);
+  } else {
+    PX.px(ctx, sx - 8, sy - 18, 16, 18, C.ink);
+    PX.px(ctx, sx - 6, sy - 16, 12, 6, col);
+    if (!dim) { PX.px(ctx, sx - 4, sy - 14, 3, 3, C.amber); PX.px(ctx, sx + 2, sy - 14, 3, 3, C.amber); }
+  }
+}
+
+/* Generic 4-direction character with a 3-frame walk cycle. */
+function drawPerson(sx, sy, dir, af, moving, robe, trim, hair) {
+  const seq = [0, 1, 2, 1];
+  const f = moving ? seq[((af | 0) % 4 + 4) % 4] : 1;
+  const lift = f === 0 ? 1 : (f === 2 ? -1 : 0);
+  const x = sx - 8, y = sy - 26;          // 16 wide x 26 tall, feet at sy
+  // legs
+  PX.px(ctx, x + 3, y + 19 + (f === 0 ? 1 : 0), 4, 7 - (f === 0 ? 1 : 0), C.ink);
+  PX.px(ctx, x + 9, y + 19 + (f === 2 ? 1 : 0), 4, 7 - (f === 2 ? 1 : 0), C.ink);
+  // body
+  PX.px(ctx, x + 2, y + 9, 12, 11, robe);
+  PX.px(ctx, x + 5, y + 12, 6, 8, trim);
+  // arms
+  PX.px(ctx, x, y + 10 + lift, 2, 7, robe);
+  PX.px(ctx, x + 14, y + 10 - lift, 2, 7, robe);
+  // head
+  PX.px(ctx, x + 3, y + 1, 10, 9, "#e8b48a");
+  if (dir === 3) { PX.px(ctx, x + 3, y, 10, 7, hair); }
+  else {
+    PX.px(ctx, x + 3, y, 10, 4, hair);
+    if (dir === 0) { PX.px(ctx, x + 5, y + 5, 2, 2, C.ink); PX.px(ctx, x + 10, y + 5, 2, 2, C.ink); }
+    if (dir === 1) { PX.px(ctx, x + 4, y + 5, 2, 2, C.ink); PX.px(ctx, x + 3, y + 2, 3, 4, hair); }
+    if (dir === 2) { PX.px(ctx, x + 11, y + 5, 2, 2, C.ink); PX.px(ctx, x + 11, y + 2, 3, 4, hair); }
+  }
+}
+
+function drawPlayer(sx, sy) {
+  drawPerson(sx, sy + 12, P.dir, P.af, P.moving, C.mauve, C.amber, "#3a2150");
+  if (P.stun > 0) PX.textCentered(ctx, "!", sx, sy - 24, 2, C.amberL);
+}
+
+function progressBar(x, y, w, h, frac, fill) {
+  PX.px(ctx, x - 1, y - 1, w + 2, h + 2, C.ink);
+  PX.px(ctx, x, y, w, h, C.stoneD);
+  PX.px(ctx, x, y, Math.max(0, Math.round(w * Math.max(0, Math.min(1, frac)))), h, fill || C.amber);
+}
+
+function drawShopFixture(mt, sx, sy) {
+  if (mt.type === "station") {
+    const on = S.stations[mt.st];
+    if (!on) {
+      PX.px(ctx, sx + 3, sy + 8, 26, 20, C.brownD);
+      PX.px(ctx, sx + 3, sy + 15, 26, 3, C.brown);
+      PX.textCentered(ctx, "?", sx + 16, sy + 15, 2, C.dim);
+      return;
+    }
+    if (mt.st === "alch") {
+      PX.px(ctx, sx + 2, sy + 14, 28, 14, C.brownD);
+      PX.px(ctx, sx + 2, sy + 12, 28, 4, C.brown);
+      PX.px(ctx, sx + 6, sy + 2, 7, 11, C.green);
+      PX.px(ctx, sx + 14, sy + 4, 6, 9, C.amber);
+      PX.px(ctx, sx + 21, sy + 3, 6, 10, C.lilac);
+    } else if (mt.st === "forge") {
+      PX.px(ctx, sx + 2, sy + 10, 28, 18, C.stoneD);
+      PX.px(ctx, sx + 6, sy + 14, 20, 12, C.ink);
+      PX.px(ctx, sx + 9, sy + 18, 14, 8, C.ember);
+      PX.px(ctx, sx + 12, sy + 20, 8, 5, C.amber);
+      PX.px(ctx, sx + 2, sy + 6, 28, 5, C.stone);
+    } else {
+      PX.px(ctx, sx + 3, sy + 12, 26, 16, C.purp);
+      PX.px(ctx, sx + 3, sy + 10, 26, 4, C.mauve);
+      PX.px(ctx, sx + 9, sy + 2, 14, 9, C.deep);
+      PX.px(ctx, sx + 12, sy + 4, 8, 5, C.blue);
+    }
+    const c = S.crafting[mt.st];
+    if (c) {
+      const r = RECBY[c.r];
+      progressBar(sx + 3, sy - 8, 26, 5, c.t / CRAFT_TIME[r.t], C.amberL);
+    }
+    return;
+  }
+  if (mt.type === "shelf") {
+    const open = mt.idx < S.shelvesOpen;
+    if (!open) {
+      PX.px(ctx, sx + 4, sy + 10, 24, 18, C.brownD);
+      PX.px(ctx, sx + 4, sy + 17, 24, 3, C.brown);
+      return;
+    }
+    PX.px(ctx, sx + 1, sy + 4, 30, 24, C.brownD);
+    PX.px(ctx, sx + 3, sy + 6, 26, 8, "#2b1c3f");
+    PX.px(ctx, sx + 3, sy + 17, 26, 8, "#2b1c3f");
+    PX.px(ctx, sx + 1, sy + 14, 30, 3, C.brown);
+    PX.px(ctx, sx + 1, sy + 25, 30, 3, C.brown);
+    const sh = S.shelves[mt.idx];
+    if (sh.item && sh.qty > 0) {
+      const r = RECBY[sh.item];
+      const col = r.st === "alch" ? C.green : (r.st === "forge" ? C.stone : C.lilac);
+      const n = Math.min(3, sh.qty);
+      for (let i = 0; i < n; i++) {
+        PX.px(ctx, sx + 5 + i * 8, sy + 8, 6, 6, col);
+        PX.px(ctx, sx + 6 + i * 8, sy + 6, 4, 3, C.amberL);
+      }
+      if (sh.qty > 3) for (let i = 0; i < Math.min(3, sh.qty - 3); i++) {
+        PX.px(ctx, sx + 5 + i * 8, sy + 19, 6, 6, col);
+      }
+    }
+    return;
+  }
+  if (mt.type === "ledger") {
+    PX.px(ctx, sx, sy + 8, T, 20, C.brownD);
+    PX.px(ctx, sx, sy + 6, T, 4, C.brown);
+    PX.px(ctx, sx + 8, sy + 12, 16, 10, C.deep);
+    PX.px(ctx, sx + 10, sy + 14, 12, 2, C.amberL);
+  }
+}
+
+function drawWorld() {
+  const m = curMap();
+  updateCam();
+  ctx.fillStyle = m.kind === "shop" ? C.night : (m.kind === "forest" ? "#25482f" : "#140c1e");
+  ctx.fillRect(0, 0, W, H);
+
+  const x0 = Math.max(0, Math.floor(cam.x / T)), x1 = Math.min(m.w - 1, Math.floor((cam.x + W) / T));
+  const y0 = Math.max(0, Math.floor(cam.y / T)), y1 = Math.min(m.h - 1, Math.floor((cam.y + H) / T));
+
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const sx = x * T - cam.x, sy = y * T - cam.y;
+    const t = m.tiles[y * m.w + x];
+    if (m.kind === "shop") drawTileShop(x, y, t, sx, sy);
+    else drawTileOutdoor(m, x, y, t, sx, sy);
+  }
+
+  if (m.kind === "shop") {
+    for (const key in m.meta) {
+      const [x, y] = key.split(",").map(Number);
+      if (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1) continue;
+      const mt = m.meta[key];
+      if (mt.type === "street") continue;
+      if (mt.type === "toForest" || mt.type === "toCave") {
+        const sx = x * T - cam.x, sy = y * T - cam.y;
+        if (mt.type === "toCave" && !S.unlocks.cave) {
+          PX.px(ctx, sx + 3, sy + 6, 26, 22, C.brownD);
+          for (let i = 0; i < 3; i++) PX.px(ctx, sx + 3, sy + 9 + i * 7, 26, 3, C.brown);
+        }
+        continue;
+      }
+      drawShopFixture(mt, x * T - cam.x, y * T - cam.y);
+    }
+  } else {
+    for (let i = 0; i < m.nodes.length; i++) {
+      const n = m.nodes[i];
+      if (n.x < x0 - 1 || n.x > x1 + 1 || n.y < y0 - 1 || n.y > y1 + 1) continue;
+      drawNode(n, i, n.x * T - cam.x, n.y * T - cam.y);
+    }
+  }
+
+  // entities sorted by depth
+  const ents = [];
+  if (m.kind === "shop") for (const c of S.cust) ents.push({y:c.y, f:() => {
+    const sk = CUST_SKINS[c.skin % CUST_SKINS.length];
+    drawPerson(c.x - cam.x, c.y - cam.y + 12, c.dir, c.af, c.state === "walk" || c.state === "leave", sk.robe, sk.trim, sk.hair);
+    if (!c.chatted) PX.textCentered(ctx, "?", c.x - cam.x, c.y - cam.y - 32, 2, C.amberL);
+  }});
+  else for (const c of crits[S.zone]) ents.push({y:c.y, f:() => drawCrit(c, c.x - cam.x, c.y - cam.y + 10)});
+  ents.push({y:P.y, f:() => drawPlayer(P.x - cam.x, P.y - cam.y)});
+  ents.sort((a, b) => a.y - b.y);
+  for (const e of ents) e.f();
+
+  // gathering bar over the player
+  if (S.gather && S.gather.zone === S.zone) {
+    const g = S.gather;
+    progressBar(P.x - cam.x - 16, P.y - cam.y - 34, 32, 6, g.t / GATHER_TIME, gatherActive ? C.leaf : C.stoneD);
+    if (!gatherActive && g.t > 0.05)
+      PX.textCentered(ctx, "PAUSED", P.x - cam.x, P.y - cam.y - 52, 2, C.dim);
+  }
+
+  for (const f of floats) PX.textCentered(ctx, f.msg, f.x - cam.x, f.y - cam.y, 2, f.col);
+}
+
+/* ============================ 9. UI ==================================== */
+
+const ui = {btns:[], mx:-99, my:-99};
+
+function panel(x, y, w, h) {
+  PX.px(ctx, x, y, w, h, C.deep);
+  PX.px(ctx, x, y, w, 2, C.mauve);
+  PX.px(ctx, x, y + h - 2, w, 2, C.purp);
+  PX.px(ctx, x, y, 2, h, C.mauve);
+  PX.px(ctx, x + w - 2, y, 2, h, C.purp);
+}
+function subPanel(x, y, w, h) {
+  PX.px(ctx, x, y, w, h, C.purp);
+  PX.px(ctx, x, y, w, 1, C.mauve);
+}
+function hit(x, y, w, h) { return ui.mx >= x && ui.mx < x + w && ui.my >= y && ui.my < y + h; }
+
+function btn(x, y, w, h, label, fn, opts) {
+  opts = opts || {};
+  const en = opts.enabled !== false;
+  const hov = en && hit(x, y, w, h);
+  const bg = !en ? "#2a2340" : (hov ? C.purp2 : C.purp);
+  const fg = !en ? C.dim : (opts.hot ? C.amberL : C.cream);
+  PX.px(ctx, x, y, w, h, bg);
+  PX.px(ctx, x, y, w, 1, !en ? C.stoneD : (hov ? C.amber : C.mauve));
+  PX.px(ctx, x, y + h - 1, w, 1, C.ink);
+  const s = opts.scale || 2;
+  PX.textCentered(ctx, label, x + w / 2, y + Math.round((h - 7 * s) / 2), s, fg);
+  if (en) ui.btns.push({x, y, w, h, fn});
+}
+
+/* -------------------------------------------------------------------------
+   ONE shared text-layout pair. Every multi-line string in the game goes
+   through wrapLines() + drawPanelText(), and both measure with PX.measure at
+   exactly the scale the text is drawn at, so nothing can ever clip a panel.
+   ------------------------------------------------------------------------- */
+function wrapLines(str, maxPx, scale) {
+  const words = String(str).split(/\s+/).filter(Boolean);
+  const out = [];
+  let line = "";
+  for (let w of words) {
+    // A single word longer than the column is split rather than clipped.
+    while (PX.measure(w, scale) > maxPx) {
+      let cut = w.length;
+      while (cut > 1 && PX.measure(w.slice(0, cut), scale) > maxPx) cut--;
+      if (line) { out.push(line); line = ""; }
+      out.push(w.slice(0, cut));
+      w = w.slice(cut);
+    }
+    if (!w) continue;
+    const test = line ? line + " " + w : w;
+    if (line && PX.measure(test, scale) > maxPx) { out.push(line); line = w; }
+    else line = test;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+/* Draws already-wrapped lines from a top-left origin; returns the next y. */
+function drawPanelText(lines, x, y, scale, stride, col) {
+  const st = stride || (7 * scale + 6);      // always >= 6px of line gap
+  for (const ln of lines) { PX.text(ctx, ln, x, y, scale, col || C.cream); y += st; }
+  return y;
+}
+/* Convenience: wrap + draw in one call. */
+function drawWrapped(str, x, y, maxPx, scale, stride, col) {
+  return drawPanelText(wrapLines(str, maxPx, scale), x, y, scale, stride, col);
+}
+
+/* A "NAME .......... 2/3" row. The name is wrapped to the full column width
+   and the badge is right-aligned on the last line only if it genuinely fits
+   there; otherwise it drops to its own line. Nothing is ever truncated. */
+function drawLabelRow(name, badge, x, y, w, scale, stride, nameCol, badgeCol) {
+  const lines = wrapLines(name, w, scale);
+  const st = stride || (7 * scale + 6);
+  for (let i = 0; i < lines.length; i++) {
+    PX.text(ctx, lines[i], x, y + i * st, scale, nameCol);
+  }
+  const lastY = y + (lines.length - 1) * st;
+  const lastW = PX.measure(lines[lines.length - 1], scale);
+  if (lastW + 12 + PX.measure(badge, scale) <= w) {
+    PX.textRight(ctx, badge, x + w, lastY, scale, badgeCol);
+    return lastY + st;
+  }
+  PX.textRight(ctx, badge, x + w, lastY + st, scale, badgeCol);
+  return lastY + st * 2;
+}
+
+/* Centred text inside the standard panel interior (x = 32 .. 480). Wraps
+   rather than clipping, and returns the y below the last line. */
+function centeredFit(str, y, scale, col, maxPx) {
+  const w = maxPx || 448;
+  const st = 7 * scale + 6;
+  for (const ln of wrapLines(str, w, scale)) {
+    PX.textCentered(ctx, ln, W / 2, y, scale, col);
+    y += st;
+  }
+  return y;
+}
+
+/* --- Shared two-pane geometry (list on the left, details on the right) ---
+   Panel interior spans x = 32 .. 480 (448px). Every number below is chosen so
+   the widest possible string still leaves padding on both sides. --------- */
+const LX = 32,  LW = 234;                 // list pane
+const DX = 276, DW = 204;                 // detail pane  (276 + 204 = 480)
+const PANE_PAD = 10;
+const DCX = DX + PANE_PAD;                // detail text left edge  = 286
+const DCW = DW - PANE_PAD * 2;            // detail text width      = 184px
+const STRIDE = 20;                        // 14px glyphs + 6px gap
+const ROW_LABEL_MAX = 154;                // 13 chars at scale 2
+const ROW_RIGHT_MAX = 48;                 // 4 chars at scale 2
+
+/* --- HUD --------------------------------------------------------------- */
+function drawHUD() {
+  PX.px(ctx, 0, 0, W, 30, C.ink);
+  PX.px(ctx, 0, 30, W, 2, C.amberD);
+  PX.px(ctx, 10, 10, 10, 10, C.gold);
+  PX.px(ctx, 13, 13, 4, 4, C.amberD);
+  PX.text(ctx, String(S.money), 26, 9, 2, C.amberL);
+  PX.textCentered(ctx, zoneName(), W / 2, 9, 2, C.cream);
+  btn(W - 30, 4, 24, 22, "?", () => { screen = "help"; }, {scale:2});
+  btn(W - 58, 4, 24, 22, "R", () => { openBook(); }, {scale:2});
+  btn(W - 86, 4, 24, 22, "I", () => { openBag(); }, {scale:2});
+
+  if (S.demand) {
+    const txt = "WANTED: " + S.demand;
+    const w = PX.measure(txt, 2) + 16;
+    PX.px(ctx, 8, 38, w, 24, C.deep);
+    PX.px(ctx, 8, 38, w, 1, C.amberD);
+    PX.text(ctx, txt, 16, 46, 2, C.amber);
+  }
+}
+
+/* --- bottom prompt + tutorial banner ------------------------------------ */
+function tutorialLines() {
+  if (S.seenTutorial) return null;
+  const step = TUT[S.tutStep];
+  return step ? step.t : null;
+}
+
+function drawBottom(promptText) {
+  let bottom = H - 8;
+  const raw = tutorialLines();
+  if (raw) {
+    // Text column stops well short of the reserved SKIP column on the right.
+    const TXT_X = 26, SKIP_W = 76, SKIP_X = W - 12 - 14 - SKIP_W;
+    const colW = SKIP_X - 14 - TXT_X;
+    const tl = [];
+    for (const ln of raw) for (const w of wrapLines(ln, colW, 2)) tl.push(w);
+    const boxH = 24 + tl.length * 20;
+    const y = H - 8 - boxH;
+    PX.px(ctx, 12, y, W - 24, boxH, C.deep);
+    PX.px(ctx, 12, y, W - 24, 2, C.amber);
+    PX.px(ctx, 12, y + boxH - 2, W - 24, 2, C.purp);
+    drawPanelText(tl, TXT_X, y + 13, 2, 20, C.amberL);
+    btn(SKIP_X, y + Math.round((boxH - 26) / 2), SKIP_W, 26, "SKIP", () => {
+      S.seenTutorial = true; S.tutStep = TUT.length;
+      toast("TUTORIAL SKIPPED - PRESS H ANY TIME", C.dim); saveNow();
+    }, {scale:2});
+    bottom = y - 8;
+  }
+  if (promptText) {
+    const lines = wrapLines(promptText, W - 24 - 28, 2);
+    let w = 0;
+    for (const ln of lines) w = Math.max(w, PX.measure(ln, 2));
+    w += 28;
+    const boxH = 16 + lines.length * 20;
+    const x = Math.round((W - w) / 2);
+    const y = bottom - boxH;
+    PX.px(ctx, x, y, w, boxH, C.ink);
+    PX.px(ctx, x, y, w, 1, C.amber);
+    drawPanelText(lines, x + 14, y + 8, 2, 20, C.cream);
+  }
+}
+
+function promptFor(tgt) {
+  if (!tgt) return null;
+  switch (tgt.type) {
+    case "station": {
+      if (!S.stations[tgt.st]) return "E - EMPTY BENCH SPACE";
+      return "E - " + STATIONS[tgt.st].n;
+    }
+    case "shelf": {
+      if (tgt.idx >= S.shelvesOpen) return "E - CLOSED SHELF";
+      const sh = S.shelves[tgt.idx];
+      return "E - SHELF " + (tgt.idx + 1) + (sh.item ? " (" + RECBY[sh.item].n + ")" : " (EMPTY)");
+    }
+    case "ledger": return "E - THE LEDGER";
+    case "customer": return "E - CHAT";
+    case "node": {
+      const n = tgt.node;
+      if (!nodeReady(S.zone, tgt.idx)) return "PICKED CLEAN - IT WILL GROW BACK";
+      const g = S.gather;
+      const same = g && g.zone === S.zone && g.kind === "node" && g.idx === tgt.idx;
+      if (same && gatherActive) return "E - PAUSE GATHERING";
+      return "E - " + (same && g.t > 0.05 ? "RESUME " : "GATHER ") + MATS[n.m].n;
+    }
+    case "crit": {
+      const c = tgt.crit;
+      if (c.cd > 0) return "IT HAS NOTHING LEFT TO SHED";
+      return "E - COLLECT " + MATS[c.m].n;
+    }
+    case "home": return "E - GO INSIDE THE SHOP";
+  }
+  return null;
+}
+
+function doInteract() {
+  const tgt = interactTarget();
+  if (!tgt) return;
+  switch (tgt.type) {
+    case "station":
+      if (!S.stations[tgt.st]) { toast("BUY THIS STATION AT THE LEDGER", C.dim); return; }
+      screen = "craft";
+      uiCtx = {st:tgt.st, sel:0, scroll:0};
+      tutFire("craftopen");
+      tutNudge();
+      break;
+    case "shelf":
+      if (tgt.idx >= S.shelvesOpen) { toast("OPEN THIS SHELF AT THE LEDGER", C.dim); return; }
+      screen = "shelf";
+      uiCtx = {idx:tgt.idx, sel:0, scroll:0};
+      tutNudge();
+      break;
+    case "ledger":
+      screen = "ledger";
+      uiCtx = {sel:0, scroll:0};
+      break;
+    case "customer":
+      screen = "dialog";
+      dialog = {cust:tgt.cust};
+      tgt.cust.chatted = true;
+      S.demand = tgt.cust.want;
+      tutFire("chatted");
+      saveNow();
+      break;
+    case "node":
+      if (!nodeReady(S.zone, tgt.idx)) return;
+      startGather("node", tgt.idx);
+      break;
+    case "crit":
+      if (tgt.crit.cd > 0) return;
+      startGather("crit", tgt.idx);
+      break;
+    case "home":
+      goHome();
+      break;
+  }
+}
+
+/* --- shared two-pane list ---------------------------------------------- */
+/* Rows are single-line by construction: labels are authored <= 13 chars and
+   the right-hand badge <= 4 chars, both verified against the pane width. */
+function listPane(x, y, w, h, items, sel, onSel, scroll) {
+  subPanel(x, y, w, h);
+  const rowH = 22, pad = 8;
+  const vis = Math.floor((h - pad * 2) / rowH);
+  const start = Math.max(0, Math.min(scroll, Math.max(0, items.length - vis)));
+  for (let i = 0; i < vis && start + i < items.length; i++) {
+    const it = items[start + i];
+    const ry = y + pad + i * rowH;
+    const isSel = (start + i) === sel;
+    if (isSel) PX.px(ctx, x + 3, ry - 3, w - 6, rowH - 2, C.purp2);
+    const hov = hit(x + 3, ry - 3, w - 6, rowH - 2);
+    if (hov && !isSel) PX.px(ctx, x + 3, ry - 3, w - 6, rowH - 2, "#3c2764");
+    // Rows are fixed height, so if a label ever needed more room than the
+    // column allows we drop the badge rather than clip the name. Every
+    // authored label is verified to fit alongside its badge.
+    const full = w - PANE_PAD * 2;
+    const badge = it.right || "";
+    const showBadge = badge &&
+      PX.measure(it.label, 2) + 12 + PX.measure(badge, 2) <= full;
+    PX.text(ctx, it.label, x + PANE_PAD, ry + 1, 2, it.col || (isSel ? C.amberL : C.cream));
+    if (showBadge) PX.textRight(ctx, badge, x + w - PANE_PAD, ry + 1, 2, it.rcol || C.dim);
+    const idx = start + i;
+    ui.btns.push({x:x + 3, y:ry - 3, w:w - 6, h:rowH - 2, fn:() => onSel(idx)});
+  }
+  return {vis, start, max:Math.max(0, items.length - vis)};
+}
+
+/* Standard footer buttons shared by the two-pane screens. */
+function paneScrollButtons(scroll, max, set) {
+  btn(LX, 330, 76, 26, "UP", () => set(Math.max(0, scroll - 4)), {enabled:scroll > 0});
+  btn(LX + 84, 330, 76, 26, "DOWN", () => set(Math.min(max, scroll + 4)), {enabled:scroll < max});
+}
+
+/* --- Crafting screen ---------------------------------------------------- */
+function drawCraft() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.72)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  const st = uiCtx.st;
+  PX.text(ctx, STATIONS[st].n, 32, 28, 3, C.amber);
+  PX.px(ctx, 32, 58, 448, 2, C.purp2);
+
+  const list = REC.filter(r => r.st === st);
+  const items = list.map(r => {
+    const lock = !recipeUnlocked(r);
+    const ok = canCraft(r);
+    return {
+      label: r.n,
+      right: "T" + r.t,
+      col: lock ? C.stoneD : (ok ? C.cream : C.dim),
+      rcol: lock ? C.stoneD : C.lilac,
+    };
+  });
+  uiCtx.sel = Math.max(0, Math.min(uiCtx.sel, list.length - 1));
+  const info = listPane(LX, 70, LW, 252, items, uiCtx.sel, i => { uiCtx.sel = i; }, uiCtx.scroll);
+  uiCtx.maxScroll = info.max;
+  if (uiCtx.scroll > info.max) uiCtx.scroll = info.max;
+  paneScrollButtons(uiCtx.scroll, info.max, v => { uiCtx.scroll = v; });
+
+  // detail pane
+  subPanel(DX, 70, DW, 252);
+  const r = list[uiCtx.sel];
+  let y = 80;
+  if (r) {
+    y = drawWrapped(r.n, DCX, y, DCW, 2, STRIDE, C.amberL) + 4;
+    y = drawWrapped("TIER " + r.t + " " + STATIONS[st].kind, DCX, y, DCW, 2, STRIDE, C.lilac);
+    y = drawWrapped("FOR: " + r.tag, DCX, y, DCW, 2, STRIDE, C.blue) + 2;
+    PX.px(ctx, DCX, y, DCW, 1, C.purp2); y += 10;
+
+    const cur = S.crafting[st];
+    if (cur) {
+      const cr = RECBY[cur.r];
+      y = drawWrapped("MAKING:", DCX, y, DCW, 2, STRIDE, C.dim);
+      y = drawWrapped(cr.n, DCX, y, DCW, 2, STRIDE, C.cream) + 6;
+      progressBar(DCX, y, DCW, 12, cur.t / CRAFT_TIME[cr.t], C.amber); y += 22;
+      drawWrapped(Math.floor(cur.t / CRAFT_TIME[cr.t] * 100) + "%", DCX, y, DCW, 2, STRIDE, C.amberL);
+    } else if (!recipeUnlocked(r)) {
+      y = drawWrapped("LOCKED.", DCX, y, DCW, 2, STRIDE, C.dim) + 4;
+      drawWrapped("BUY TOME " + ["", "I", "II", "III", "IV", "V"][r.t] + " AT THE LEDGER.",
+                  DCX, y, DCW, 2, STRIDE, C.dim);
+    } else {
+      y = drawWrapped("NEEDS:", DCX, y, DCW, 2, STRIDE, C.dim);
+      for (const k in r.g) {
+        const have = haveMat(k), need = r.g[k];
+        y = drawLabelRow(MATS[k].n, have + "/" + need, DCX, y, DCW, 2, STRIDE,
+                         have >= need ? C.cream : C.red, have >= need ? C.green : C.red);
+      }
+      y += 6;
+      y = drawWrapped("WORTH " + r.val + "G", DCX, y, DCW, 2, STRIDE, C.gold);
+      drawWrapped("TAKES " + CRAFT_TIME[r.t] + "S", DCX, y, DCW, 2, STRIDE, C.dim);
+    }
+  }
+
+  if (S.crafting[st]) {
+    btn(DX, 330, 124, 26, "CANCEL", () => cancelCraft(st), {});
+  } else {
+    btn(DX, 330, 124, 26, "CRAFT", () => { if (r) beginCraft(r); },
+        {enabled: !!r && recipeUnlocked(r) && canCraft(r), hot:true});
+  }
+  btn(DX + 134, 330, 70, 26, "BACK", () => { screen = "world"; });
+}
+
+/* --- Shelf / pricing screen -------------------------------------------- */
+function priceVerdict(price, val) {
+  const r = price / val;
+  if (r <= 0.85) return {t:"A BARGAIN - FLIES OFF THE SHELF", c:C.green};
+  if (r <= 1.15) return {t:"FAIR PRICE - SELLS WELL", c:C.leaf};
+  if (r <= 1.5)  return {t:"A LITTLE STEEP - SOME WILL PASS", c:C.amber};
+  if (r <= 2.0)  return {t:"PRICEY - MOST WILL JUST BROWSE", c:C.ember};
+  return {t:"OUTRAGEOUS - THEY WILL ADMIRE IT", c:C.red};
+}
+
+function drawShelf() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.72)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  const idx = uiCtx.idx;
+  const sh = S.shelves[idx];
+  PX.text(ctx, "SHELF " + (idx + 1), 32, 28, 3, C.amber);
+  PX.px(ctx, 32, 58, 448, 2, C.purp2);
+
+  if (!sh.item) {
+    PX.text(ctx, "CHOOSE SOMETHING TO DISPLAY:", 32, 70, 2, C.dim);
+    const ids = Object.keys(S.goods).filter(k => S.goods[k] > 0);
+    ids.sort((a, b) => RECBY[a].t - RECBY[b].t || RECBY[a].n.localeCompare(RECBY[b].n));
+    const items = ids.map(k => ({label:RECBY[k].n, right:"x" + S.goods[k]}));
+    uiCtx.sel = Math.max(0, Math.min(uiCtx.sel, ids.length - 1));
+    const info = listPane(LX, 94, LW, 228, items, uiCtx.sel, i => { uiCtx.sel = i; }, uiCtx.scroll);
+    uiCtx.maxScroll = info.max;
+
+    subPanel(DX, 94, DW, 228);
+    let y = 104;
+    const pick = ids[uiCtx.sel];
+    if (pick) {
+      const r = RECBY[pick];
+      y = drawWrapped(r.n, DCX, y, DCW, 2, STRIDE, C.amberL) + 4;
+      y = drawWrapped("TIER " + r.t + " " + STATIONS[r.st].kind, DCX, y, DCW, 2, STRIDE, C.lilac);
+      y = drawWrapped("FOR: " + r.tag, DCX, y, DCW, 2, STRIDE, C.blue);
+      y = drawWrapped("WORTH " + r.val + "G", DCX, y, DCW, 2, STRIDE, C.gold);
+      y = drawWrapped("IN BACK: " + S.goods[pick], DCX, y, DCW, 2, STRIDE, C.cream) + 6;
+      drawWrapped("ALL OF THEM GO ON THE SHELF.", DCX, y, DCW, 2, STRIDE, C.dim);
+    } else {
+      drawWrapped("NOTHING MADE YET. CRAFT SOMETHING AT A WORKSTATION FIRST.",
+                  DCX, y, DCW, 2, STRIDE, C.dim);
+    }
+    paneScrollButtons(uiCtx.scroll, info.max, v => { uiCtx.scroll = v; });
+    btn(DX, 330, 124, 26, "DISPLAY", () => {
+      const k = ids[uiCtx.sel];
+      if (!k) return;
+      sh.item = k; sh.qty = S.goods[k]; sh.price = RECBY[k].val;
+      delete S.goods[k];
+      toast(RECBY[k].n + " ON DISPLAY", C.amberL);
+      tutFire("stocked");
+      saveNow();
+    }, {enabled:!!pick, hot:true});
+    btn(DX + 134, 330, 70, 26, "BACK", () => { screen = "world"; });
+    return;
+  }
+
+  // stocked view: pricing. Everything here is centred inside the 448px
+  // interior and measured, so no line can reach a border.
+  const r = RECBY[sh.item];
+  centeredFit(r.n, 72, 2, C.amberL);
+  centeredFit("STOCK " + sh.qty + "   VALUE " + r.val + "G   FOR " + r.tag, 96, 2, C.dim);
+
+  centeredFit("YOUR PRICE", 126, 2, C.cream);
+  centeredFit(sh.price + "G", 146, 3, C.gold);
+
+  // gauge: 0 .. 2.4x value
+  const gx = 106, gw = 300, gy = 186;
+  PX.px(ctx, gx - 2, gy - 2, gw + 4, 20, C.ink);
+  const seg1 = Math.round(gw * (1.15 / 2.4));
+  const seg2 = Math.round(gw * (1.6 / 2.4));
+  PX.px(ctx, gx, gy, seg1, 16, C.greenD);
+  PX.px(ctx, gx + seg1, gy, seg2 - seg1, 16, C.amberD);
+  PX.px(ctx, gx + seg2, gy, gw - seg2, 16, "#7a2a38");
+  const mk = gx + Math.round(Math.min(1, (sh.price / r.val) / 2.4) * gw);
+  PX.px(ctx, Math.min(gx + gw - 3, mk), gy - 4, 3, 24, C.white);
+  const v = priceVerdict(sh.price, r.val);
+  centeredFit(v.t, 216, 2, v.c);
+
+  const adj = (d) => {
+    sh.price = Math.max(1, sh.price + d);
+    tutFire("priced");
+    markDirty();
+  };
+  let bx = 68;
+  btn(bx, 244, 64, 30, "-10", () => adj(-10)); bx += 74;
+  btn(bx, 244, 64, 30, "-1",  () => adj(-1));  bx += 74;
+  btn(bx, 244, 80, 30, "FAIR", () => { sh.price = r.val; tutFire("priced"); saveNow(); }, {hot:true}); bx += 90;
+  btn(bx, 244, 64, 30, "+1",  () => adj(1));   bx += 74;
+  btn(bx, 244, 64, 30, "+10", () => adj(10));
+
+  const more = S.goods[sh.item] || 0;
+  btn(75, 288, 110, 30, "ADD " + more, () => {
+    sh.qty += S.goods[sh.item]; delete S.goods[sh.item];
+    toast("RESTOCKED", C.leaf); saveNow();
+  }, {enabled:more > 0});
+  btn(201, 288, 120, 30, "TAKE BACK", () => {
+    addGood(sh.item, sh.qty); sh.item = null; sh.qty = 0; sh.price = 0;
+    toast("BACK IN THE STOCKROOM", C.dim); saveNow();
+  });
+  btn(337, 288, 100, 30, "DONE", () => { tutFire("priced"); screen = "world"; saveNow(); }, {hot:true});
+
+  centeredFit("THEY BUY WHAT SUITS THEIR NEXT TRIP", 334, 2, C.dim);
+}
+
+/* --- Ledger (upgrades) -------------------------------------------------- */
+function upgradeState(u) {
+  if (S.bought[u.id]) return "owned";
+  if (u.needs && !S.bought[u.needs]) return "needs";
+  return S.money >= u.cost ? "buy" : "poor";
+}
+
+function drawLedger() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.72)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  PX.text(ctx, "THE LEDGER", 32, 28, 3, C.amber);
+  PX.textRight(ctx, S.money + "G", 480, 34, 2, C.gold);
+  PX.px(ctx, 32, 58, 448, 2, C.purp2);
+
+  const items = UPGRADES.map(u => {
+    const st = upgradeState(u);
+    return {
+      label:u.n,
+      right: st === "owned" ? "HAVE" : String(u.cost),
+      col: st === "owned" ? C.green : (st === "needs" ? C.stoneD : C.cream),
+      rcol: st === "owned" ? C.green : (st === "buy" ? C.gold : C.dim),
+    };
+  });
+  uiCtx.sel = Math.max(0, Math.min(uiCtx.sel, UPGRADES.length - 1));
+  const info = listPane(LX, 70, LW, 252, items, uiCtx.sel, i => { uiCtx.sel = i; }, uiCtx.scroll);
+  uiCtx.maxScroll = info.max;
+
+  subPanel(DX, 70, DW, 252);
+  const u = UPGRADES[uiCtx.sel];
+  let y = 80;
+  y = drawWrapped(u.n, DCX, y, DCW, 2, STRIDE, C.amberL) + 4;
+  PX.px(ctx, DCX, y, DCW, 1, C.purp2); y += 10;
+  y = drawWrapped(u.d, DCX, y, DCW, 2, STRIDE, C.cream) + 8;
+  const st = upgradeState(u);
+  if (st === "owned") drawWrapped("ALREADY YOURS.", DCX, y, DCW, 2, STRIDE, C.green);
+  else if (st === "needs") drawWrapped("NEEDS " + UPBY[u.needs].n + " FIRST.", DCX, y, DCW, 2, STRIDE, C.dim);
+  else {
+    y = drawWrapped("COST " + u.cost + "G", DCX, y, DCW, 2, STRIDE, C.gold);
+    drawWrapped("YOU HAVE " + S.money + "G", DCX, y, DCW, 2, STRIDE, st === "buy" ? C.cream : C.red);
+  }
+
+  paneScrollButtons(uiCtx.scroll, info.max, v => { uiCtx.scroll = v; });
+  btn(DX, 330, 124, 26, "BUY", () => {
+    if (upgradeState(u) !== "buy") return;
+    S.money -= u.cost;
+    S.bought[u.id] = true;
+    u.apply(S);
+    toast(u.n + " UNLOCKED!", C.gold);
+    saveNow();
+  }, {enabled:st === "buy", hot:true});
+  btn(DX + 134, 330, 70, 26, "BACK", () => { screen = "world"; });
+}
+
+/* --- Recipe book -------------------------------------------------------- */
+function openBook() { screen = "book"; uiCtx = {sel:0, scroll:0, tier:0}; }
+
+function drawBook() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.72)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  PX.text(ctx, "RECIPES", 32, 28, 3, C.amber);
+  // Tier filter tabs: 46px wide so even "ALL" keeps 6px of padding a side.
+  const labels = ["ALL", "1", "2", "3", "4", "5"];
+  for (let i = 0; i < labels.length; i++) {
+    btn(174 + i * 52, 24, 46, 26, labels[i],
+        () => { uiCtx.tier = i; uiCtx.sel = 0; uiCtx.scroll = 0; },
+        {hot:uiCtx.tier === i});
+  }
+  PX.px(ctx, 32, 58, 448, 2, C.purp2);
+
+  const list = REC.filter(r => uiCtx.tier === 0 || r.t === uiCtx.tier);
+  uiCtx.sel = Math.max(0, Math.min(uiCtx.sel, list.length - 1));
+  const items = list.map(r => ({
+    label:r.n,
+    right: recipeUnlocked(r) ? "T" + r.t : "LOCK",
+    col: recipeUnlocked(r) ? C.cream : C.stoneD,
+    rcol: recipeUnlocked(r) ? C.lilac : C.stoneD,
+  }));
+  const info = listPane(LX, 70, LW, 252, items, uiCtx.sel, i => { uiCtx.sel = i; }, uiCtx.scroll);
+  uiCtx.maxScroll = info.max;
+
+  subPanel(DX, 70, DW, 252);
+  const r = list[uiCtx.sel];
+  let y = 80;
+  if (r) {
+    y = drawWrapped(r.n, DCX, y, DCW, 2, STRIDE, C.amberL) + 4;
+    y = drawWrapped("TIER " + r.t + " " + STATIONS[r.st].kind, DCX, y, DCW, 2, STRIDE, C.lilac);
+    y = drawWrapped("MADE AT:", DCX, y, DCW, 2, STRIDE, C.dim);
+    y = drawWrapped(STATIONS[r.st].n, DCX, y, DCW, 2, STRIDE, C.cream) + 6;
+    y = drawWrapped("NEEDS:", DCX, y, DCW, 2, STRIDE, C.dim);
+    for (const k in r.g) {
+      y = drawLabelRow(MATS[k].n, haveMat(k) + "/" + r.g[k], DCX, y, DCW, 2, STRIDE,
+                       C.cream, haveMat(k) >= r.g[k] ? C.green : C.dim);
+    }
+    y += 6;
+    y = drawWrapped("WORTH " + r.val + "G", DCX, y, DCW, 2, STRIDE, C.gold);
+    drawWrapped("FOR: " + r.tag, DCX, y, DCW, 2, STRIDE, C.blue);
+  }
+
+  paneScrollButtons(uiCtx.scroll, info.max, v => { uiCtx.scroll = v; });
+  btn(DX + 134, 330, 70, 26, "BACK", () => { screen = "world"; });
+}
+
+/* --- Bag ---------------------------------------------------------------- */
+function openBag() { screen = "bag"; uiCtx = {tab:0, scroll:0}; }
+
+function drawBag() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.72)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  PX.text(ctx, "SATCHEL", 32, 28, 3, C.amber);
+  btn(252, 24, 124, 26, "MATERIALS", () => { uiCtx.tab = 0; uiCtx.scroll = 0; }, {hot:uiCtx.tab === 0, scale:2});
+  btn(386, 24, 94, 26, "GOODS", () => { uiCtx.tab = 1; uiCtx.scroll = 0; }, {hot:uiCtx.tab === 1, scale:2});
+  PX.px(ctx, 32, 58, 448, 2, C.purp2);
+
+  let rows;
+  if (uiCtx.tab === 0) {
+    rows = MAT_ORDER.filter(k => (S.mats[k] || 0) > 0)
+      .map(k => ({l:MATS[k].n, r:String(S.mats[k]), c:MATS[k].col}));
+    if (!rows.length) rows = [{l:"NOTHING YET", r:"", c:C.dim}];
+  } else {
+    const ids = Object.keys(S.goods).filter(k => S.goods[k] > 0);
+    ids.sort((a, b) => RECBY[a].t - RECBY[b].t);
+    rows = ids.map(k => ({l:RECBY[k].n, r:"x" + S.goods[k], c:C.cream}));
+    if (!rows.length) rows = [{l:"NOTHING MADE YET", r:"", c:C.dim}];
+  }
+
+  const perCol = 11, cols = 2;
+  const page = uiCtx.scroll;
+  const perPage = perCol * cols;
+  const maxPage = Math.max(0, Math.ceil(rows.length / perPage) - 1);
+  uiCtx.maxScroll = maxPage;
+  const startIdx = Math.min(page, maxPage) * perPage;
+  // Two columns of 214px; label column is measured against the space left
+  // after the count badge so a long material name can never run into it.
+  for (let i = 0; i < perPage && startIdx + i < rows.length; i++) {
+    const row = rows[startIdx + i];
+    const col = (i / perCol) | 0, ri = i % perCol;
+    const x = 36 + col * 224, y = 72 + ri * 22;
+    PX.px(ctx, x, y + 3, 8, 8, row.c);
+    const full = 214 - 14;
+    const fits = row.r && PX.measure(row.l, 2) + 12 + PX.measure(row.r, 2) <= full;
+    PX.text(ctx, row.l, x + 14, y, 2, C.cream);
+    if (fits) PX.textRight(ctx, row.r, x + 214, y, 2, C.amberL);
+  }
+
+  PX.px(ctx, 32, 320, 448, 1, C.purp2);
+  drawWrapped("EARNED " + S.totalEarned + "G   SALES " + S.sold, 36, 330, 260, 2, 20, C.dim);
+  btn(316, 326, 76, 26, "MORE", () => { uiCtx.scroll = uiCtx.scroll >= maxPage ? 0 : uiCtx.scroll + 1; },
+      {enabled:maxPage > 0});
+  btn(400, 326, 76, 26, "BACK", () => { screen = "world"; });
+}
+
+/* --- Customer dialogue -------------------------------------------------- */
+function drawDialog() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.45)"; ctx.fillRect(0, 0, W, H);
+  const c = dialog && dialog.cust;
+  if (!c) { screen = "world"; return; }
+  // Generous dialogue box: 24px side padding, 22px line stride, and the
+  // speech column measured against its real width before wrapping.
+  const bx = 24, by = 160, bw = 464, bh = 200;
+  panel(bx, by, bw, bh);
+  PX.px(ctx, bx + 20, by + 22, 60, 90, C.night);
+  const sk = CUST_SKINS[c.skin % CUST_SKINS.length];
+  ctx.save();
+  ctx.translate(bx + 50, by + 110);
+  ctx.scale(2, 2);
+  drawPerson(0, 0, 0, 0, false, sk.robe, sk.trim, sk.hair);
+  ctx.restore();
+
+  const tx = bx + 100;                 // 124
+  const tw = bw - 100 - 24;            // 340px of speech column
+  PX.text(ctx, "AN ADVENTURER", tx, by + 22, 2, C.amber);
+  const lines = wrapLines("I AM HEADED FOR " + c.dest + ". " + c.line, tw, 2).slice(0, 4);
+  drawPanelText(lines, tx, by + 50, 2, 22, C.cream);
+  drawPanelText(wrapLines("THEY WANT: " + c.want + " GEAR", tw, 2).slice(0, 1),
+                tx, by + 136, 2, 22, C.amberL);
+
+  btn(bx + bw - 148, by + bh - 46, 124, 32, "GOOD LUCK", () => { screen = "world"; dialog = null; }, {hot:true});
+}
+
+/* --- Help / tutorial replay --------------------------------------------- */
+function drawHelp() {
+  drawWorld();
+  ctx.fillStyle = "rgba(16,8,24,0.82)"; ctx.fillRect(0, 0, W, H);
+  panel(16, 16, 480, 352);
+  PX.text(ctx, "BRAMBLE & CO.", 32, 26, 3, C.amber);
+  PX.px(ctx, 32, 56, 448, 2, C.purp2);
+
+  const ctrls = [
+    ["MOVE", "W A S D / ARROWS"],
+    ["INTERACT", "E  OR CLICK"],
+    ["SATCHEL", "I"],
+    ["RECIPES", "R"],
+    ["HELP", "H"],
+    ["CLOSE", "ESC"],
+  ];
+  let y = 68;
+  for (const [k, v] of ctrls) {
+    PX.text(ctx, k, 36, y, 2, C.lilac);
+    // Value column: 156 .. 476, measured so it never reaches the border.
+    PX.text(ctx, wrapLines(v, 320, 2)[0], 156, y, 2, C.cream);
+    y += 20;
+  }
+  y += 6;
+  PX.px(ctx, 32, y, 448, 1, C.purp2); y += 12;
+  const loop = [
+    "GATHER IN THE FOREST AND CAVE.",
+    "CRAFT AT THE BENCHES IN YOUR SHOP.",
+    "DISPLAY GOODS AND SET A FAIR PRICE.",
+    "CHAT TO LEARN WHAT TO STOCK NEXT.",
+    "SPEND PROFIT AT THE LEDGER.",
+  ];
+  for (const ln of loop) y = drawWrapped(ln, 36, y, 440, 2, 22, C.cream);
+
+  btn(36, 328, 200, 30, "REPLAY TUTORIAL", () => {
+    S.tutStep = 0; S.seenTutorial = false;
+    screen = "world";
+    toast("TUTORIAL RESTARTED", C.amberL);
+    saveNow();
+  });
+  btn(400, 328, 80, 30, "BACK", () => { screen = "world"; }, {hot:true});
+}
+
+/* --- toasts ------------------------------------------------------------- */
+function drawToasts() {
+  let y = 66;
+  if (S.demand) y = 70;
+  for (let i = 0; i < toasts.length; i++) {
+    const t = toasts[i];
+    const lines = wrapLines(t.msg, W - 24 - 20, 2);
+    let w = 0;
+    for (const ln of lines) w = Math.max(w, PX.measure(ln, 2));
+    w += 20;
+    const boxH = 12 + lines.length * 20;
+    const x = W - 12 - w;
+    PX.px(ctx, x, y, w, boxH, C.ink);
+    PX.px(ctx, x, y, w, 1, C.amberD);
+    drawPanelText(lines, x + 10, y + 6, 2, 20, t.col);
+    y += boxH + 4;
+  }
+}
+
+/* ============================ RENDER ROOT =============================== */
+function render() {
+  ui.btns = [];
+  PX.setup(ctx);
+  ctx.fillStyle = C.ink; ctx.fillRect(0, 0, W, H);
+
+  if (screen === "world") {
+    drawWorld();
+    drawHUD();
+    drawBottom(promptFor(interactTarget()));
+    drawToasts();
+  } else {
+    if (screen === "craft")       drawCraft();
+    else if (screen === "shelf")  drawShelf();
+    else if (screen === "ledger") drawLedger();
+    else if (screen === "book")   drawBook();
+    else if (screen === "bag")    drawBag();
+    else if (screen === "help")   drawHelp();
+    else if (screen === "dialog") { drawDialog(); drawHUD(); }
+    // Tutorial nudges and sale notices stay visible over every menu.
+    drawToasts();
+  }
+}
+
+/* ============================ 10. INPUT & BOOT ========================== */
+
+function keyName(e) {
+  const k = e.key;
+  if (k === "ArrowLeft" || k === "a" || k === "A") return "left";
+  if (k === "ArrowRight" || k === "d" || k === "D") return "right";
+  if (k === "ArrowUp" || k === "w" || k === "W") return "up";
+  if (k === "ArrowDown" || k === "s" || k === "S") return "down";
+  return null;
+}
+
+window.addEventListener("keydown", (e) => {
+  const n = keyName(e);
+  if (n) { keys[n] = true; e.preventDefault(); return; }
+  const k = e.key.toLowerCase();
+  if (k === "e" || k === " " || k === "enter") {
+    e.preventDefault();
+    if (screen === "world") doInteract();
+    else if (screen === "dialog") { screen = "world"; dialog = null; }
+    return;
+  }
+  if (k === "escape") {
+    e.preventDefault();
+    if (screen !== "world") { screen = "world"; dialog = null; saveNow(); }
+    return;
+  }
+  if (k === "i") { e.preventDefault(); screen = (screen === "bag" ? "world" : "bag"); if (screen === "bag") openBag(); return; }
+  if (k === "r") { e.preventDefault(); screen = (screen === "book" ? "world" : "book"); if (screen === "book") openBook(); return; }
+  if (k === "h" || k === "?") { e.preventDefault(); screen = (screen === "help" ? "world" : "help"); return; }
+});
+window.addEventListener("keyup", (e) => {
+  const n = keyName(e);
+  if (n) { keys[n] = false; e.preventDefault(); }
+});
+window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+function ptr(e) {
+  const r = cv.getBoundingClientRect();
+  return {x:(e.clientX - r.left) * (W / r.width), y:(e.clientY - r.top) * (H / r.height)};
+}
+cv.addEventListener("mousemove", (e) => { const p = ptr(e); ui.mx = p.x; ui.my = p.y; });
+cv.addEventListener("mouseleave", () => { ui.mx = -99; ui.my = -99; });
+cv.addEventListener("mousedown", (e) => {
+  const p = ptr(e);
+  ui.mx = p.x; ui.my = p.y;
+  for (let i = ui.btns.length - 1; i >= 0; i--) {
+    const b = ui.btns[i];
+    if (p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h) { b.fn(); return; }
+  }
+  if (screen === "world") doInteract();
+  else if (screen === "dialog") { screen = "world"; dialog = null; }
+});
+cv.addEventListener("wheel", (e) => {
+  if (screen === "world" || screen === "dialog") return;
+  e.preventDefault();
+  if (uiCtx.scroll === undefined) return;
+  const max = uiCtx.maxScroll === undefined ? 99 : uiCtx.maxScroll;
+  uiCtx.scroll = Math.max(0, Math.min(max, uiCtx.scroll + (e.deltaY > 0 ? 1 : -1)));
+}, {passive:false});
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+
+/* --- boot --------------------------------------------------------------- */
+function boot() {
+  sanitise();
+  applySavedCritters();
+
+  // Fill in any missing per-zone spawn positions.
+  for (const z of ["shop", "forest", "cave"]) {
+    if (!S.pos[z] || typeof S.pos[z].x !== "number") {
+      const m = MAPS[z];
+      S.pos[z] = {x:m.home.x * T + T / 2, y:m.home.y * T + T / 2};
+      if (z === "shop") S.pos[z] = {x:9 * T + 16, y:13 * T + 16};
+    }
+  }
+  const p = S.pos[S.zone];
+  P.x = p.x; P.y = p.y; P.dir = S.dir | 0;
+  // Never restore into a wall (old save / changed layout).
+  if (collide(P.x, P.y)) {
+    const m = curMap();
+    P.x = m.home.x * T + T / 2; P.y = m.home.y * T + T / 2;
+    if (m.kind === "shop") { P.x = 9 * T + 16; P.y = 13 * T + 16; }
+  }
+  lastTX = Math.floor(P.x / T); lastTY = Math.floor(P.y / T);
+
+  // A paused, half-finished gather is restored exactly; press E to resume.
+  const g = S.gather;
+  if (g) {
+    const zoneOk = g.zone === "forest" || g.zone === "cave";
+    const idxOk = zoneOk && (g.kind === "node" ? !!MAPS[g.zone].nodes[g.idx]
+                                               : !!crits[g.zone][g.idx]);
+    if (!zoneOk || !idxOk) S.gather = null;
+    else g.t = Math.max(0, Math.min(+g.t || 0, GATHER_TIME));
+  }
+  gatherActive = false;
+
+  saveNow();
+}
+
+let last = performance.now();
+function frame(now) {
+  let dt = (now - last) / 1000;
+  last = now;
+  if (dt > 0.1) dt = 0.1;          // tab was hidden / slow frame: never fast-forward
+  update(dt);
+  render();
+  saveTick(now);
+  requestAnimationFrame(frame);
+}
+
+boot();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -344,6 +344,41 @@ GAMES = [
         "blurb": "Fish the docks and rebuild the town. 60 species, no timers, no fail. Autosaves mid-cast.",
         "color": "#3d7fb0",
     },
+    {
+        "slug": "dig-site",
+        "title": "The Dig Site",
+        "category": "Cozy",
+        "blurb": "Dig up fossils tile by tile, rebuild the skeletons, and fill your museum. 25 species.",
+        "color": "#d9a441",
+    },
+    {
+        "slug": "conveyor",
+        "title": "Conveyor",
+        "category": "Cozy",
+        "blurb": "Drills, belts, furnaces, assemblers. A calm factory puzzle with 40 items and no pressure.",
+        "color": "#e2703a",
+    },
+    {
+        "slug": "bramble-co",
+        "title": "Bramble & Co.",
+        "category": "Cozy",
+        "blurb": "Gather, craft and sell gear to adventurers. Set your prices. Nobody ever leaves angry.",
+        "color": "#a06cd5",
+    },
+    {
+        "slug": "terrarium",
+        "title": "Terrarium",
+        "category": "Cozy",
+        "blurb": "Creep up on 45 creatures and build them habitats. Free-form, unscored, nothing missable.",
+        "color": "#5fb98a",
+    },
+    {
+        "slug": "signal-station",
+        "title": "Signal Station",
+        "category": "Cozy",
+        "blurb": "Keep an arctic station running, decode signals, and drive snowcat expeditions. Never lost.",
+        "color": "#4aa3c7",
+    },
 ]
 
 GAMES_BY_SLUG = {g["slug"]: g for g in GAMES}
@@ -364,11 +399,13 @@ def _thumb_url(slug):
 # Any device that hasn't seen this exact string before will see the update
 # popup once on their next visit. Once dismissed, the string is stored in
 # localStorage and they don't see it again until the next bump.
-SITE_VERSION = "2026-07-21.b"
+SITE_VERSION = "2026-07-22.a"
 
 UPDATE_NOTES = {
     "version": SITE_VERSION,
     "added": [
+        "Five more Cozy games, all with bigger screens, roomy text and play-along tutorials: The Dig Site (excavate fossils and build a museum), Conveyor (a calm factory-automation puzzle), Bramble & Co. (run the adventurers' general store), Terrarium (catch 45 creatures and build habitats), and Signal Station (keep an arctic research station running).",
+        "Game pages are taller now, so the big pixel games get more room.",
         "Every Cozy game now has a step-by-step tutorial (press H or the ? button anytime) and a bigger play area.",
         "Greenhaven overhaul: a day/night cycle with a countdown to nightfall, zombie night raids on your base, a barracks + soldiers you can train to defend, a highlighted build tile, vibrant new colors, proper zombie sprites, labeled resources (M/F/W/Med), and real uses for them (Water grows food, Food speeds healing, Meds heal instantly).",
         "New Cozy category with three persistent pixel-art games that autosave on every change and never punish you: The Repair Shop, Greenhaven, and Deep Harbor.",
@@ -414,6 +451,7 @@ UPDATE_NOTES = {
 # list when the user passes along popularity data.
 RECOMMENDED_ORDER = [
     "repair-shop", "greenhaven", "deep-harbor",
+    "dig-site", "conveyor", "bramble-co", "terrarium", "signal-station",
     "tetris", "snake", "twenty-forty-eight", "word-guess",
     "flap", "tower-defense", "chrome-dino", "asteroids", "pong",
     "minesweeper", "breakout", "space-invaders", "coal-clicker",
