@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Word Wheel</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  @font-face { font-family: "PS2P"; src: url("/static/fonts/press-start-2p.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "InterGG"; src: url("/static/fonts/inter-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+  @font-face { font-family: "InterGG"; src: url("/static/fonts/inter-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+  :root {
+    --bg: #0B0F1E; --panel: #131A32; --panel-2: #1A2240; --line: #2A335A; --line-2: #3A4574;
+    --text: #E8E9F0; --dim: #A3A7BD; --faint: #6B718A;
+    --amber: #F59E0B; --amber-2: #FFC94A; --accent: #8478E6; --good: #4ADE80; --bad: #FF5A5A;
+    --r: 96px; --tile: 74px;
+  }
+  html, body { background: var(--bg); font-family: "InterGG", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .px { font-family: "PS2P", ui-monospace, monospace; letter-spacing: 0; }
+  .ww {
+    width: 100%; max-width: 940px; min-height: 100%; margin: 0 auto; padding: 14px 16px 18px;
+    display: grid; grid-template-columns: minmax(300px, 1fr) minmax(250px, 320px);
+    grid-template-areas: "top top" "play side"; gap: 14px 22px; align-content: center;
+  }
+  .top { grid-area: top; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .tabs { display: flex; border: 2px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .tabs button {
+    font: 10px "PS2P", monospace; padding: 10px 12px; background: transparent; color: var(--dim);
+    border: 0; cursor: pointer; text-transform: uppercase;
+  }
+  .tabs button[aria-pressed="true"] { background: var(--amber); color: #1a0f00; }
+  .label { font: 10px "PS2P", monospace; color: var(--faint); line-height: 1.6; }
+  .top .grow { flex: 1; }
+  .tbtn {
+    font: 9px "PS2P", monospace; text-transform: uppercase; padding: 9px 10px; border-radius: 4px;
+    background: transparent; color: var(--text); border: 2px solid var(--line-2); cursor: pointer;
+  }
+  .tbtn:hover { border-color: var(--amber); }
+  .tbtn[hidden] { display: none; }
+
+  .play { grid-area: play; display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+  /* rank track */
+  .rank { width: 100%; max-width: 420px; display: flex; align-items: center; gap: 14px; }
+  .rank-name { font: 11px "PS2P", monospace; color: var(--amber-2); min-width: 86px; }
+  .track { position: relative; flex: 1; height: 26px; }
+  .track::before { content: ""; position: absolute; left: 6px; right: 6px; top: 12px; height: 2px; background: var(--line-2); }
+  .track .fill { position: absolute; left: 6px; top: 12px; height: 2px; background: var(--amber); transition: width .35s; }
+  .node {
+    position: absolute; top: 8px; width: 10px; height: 10px; margin-left: -5px; background: var(--line-2);
+    border-radius: 2px; transition: background .3s;
+  }
+  .node.on { background: var(--amber); }
+  .node.cur {
+    top: 1px; width: 24px; height: 24px; margin-left: -12px; display: grid; place-items: center;
+    font: 8px "PS2P", monospace; color: #1a0f00; background: var(--amber); border-radius: 4px;
+    box-shadow: 0 0 12px rgba(245, 158, 11, .45);
+  }
+
+  /* input line */
+  .entry { position: relative; height: 54px; display: flex; align-items: center; justify-content: center; width: 100%; }
+  .typed { font: 24px "PS2P", monospace; color: var(--text); white-space: nowrap; max-width: 100%; overflow: hidden; }
+  .typed .c { color: var(--amber-2); }
+  .typed .x { color: var(--faint); }
+  .caret { display: inline-block; width: 4px; height: 26px; margin-left: 4px; vertical-align: -3px; background: var(--amber); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .entry.shake { animation: shake .35s; }
+  @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+  .msg {
+    position: absolute; top: -10px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+    font: 9px "PS2P", monospace; padding: 7px 10px; border-radius: 4px; background: var(--text); color: var(--bg);
+    opacity: 0; transition: opacity .15s; pointer-events: none; z-index: 2;
+  }
+  .msg.show { opacity: 1; }
+  .msg.good { background: var(--good); }
+  .msg.wow { background: var(--amber-2); }
+  .pts { position: absolute; top: 4px; font: 14px "PS2P", monospace; color: var(--amber-2); pointer-events: none; animation: rise .9s ease-out forwards; }
+  @keyframes rise { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-34px); } }
+
+  /* the wheel */
+  .wheel { position: relative; width: calc(var(--r) * 2 + var(--tile) + 8px); height: calc(var(--r) * 2 + var(--tile) + 8px); }
+  .wheel::before {
+    content: ""; position: absolute; inset: calc(var(--tile) / 2 + 4px); border-radius: 50%;
+    border: 2px dashed var(--line); pointer-events: none;
+  }
+  .tile {
+    position: absolute; left: 50%; top: 50%; width: var(--tile); height: var(--tile); margin: calc(var(--tile) / -2) 0 0 calc(var(--tile) / -2);
+    border-radius: 50%; border: 3px solid var(--line-2); background: var(--panel-2); color: var(--text);
+    font: 22px "PS2P", monospace; cursor: pointer; display: grid; place-items: center; padding: 0 0 0 3px;
+    box-shadow: 0 4px 0 #05070F; transform: rotate(var(--a)) translate(var(--r)) rotate(calc(-1 * var(--a)));
+    transition: transform .25s ease, opacity .18s, border-color .12s; -webkit-tap-highlight-color: transparent;
+  }
+  .tile:hover { border-color: var(--amber); }
+  .tile.press { box-shadow: 0 1px 0 #05070F; margin-top: calc(var(--tile) / -2 + 3px); }
+  .tile.center {
+    --a: 0deg; transform: none; background: var(--amber); border-color: var(--amber-2); color: #1a0f00;
+    box-shadow: 0 4px 0 #7a4a00, 0 0 22px rgba(245, 158, 11, .35);
+  }
+  .tile.center.press { box-shadow: 0 1px 0 #7a4a00, 0 0 22px rgba(245, 158, 11, .35); }
+  .wheel.spin .tile:not(.center) { opacity: 0; }
+
+  .controls { display: flex; gap: 10px; align-items: center; }
+  .cbtn {
+    font: 10px "PS2P", monospace; text-transform: uppercase; min-height: 46px; padding: 0 16px; border-radius: 4px;
+    background: transparent; color: var(--text); border: 2px solid var(--line-2); cursor: pointer; box-shadow: 0 3px 0 #05070F;
+  }
+  .cbtn:hover { border-color: var(--amber); }
+  .cbtn:active { transform: translateY(2px); box-shadow: 0 1px 0 #05070F; }
+  .cbtn.primary { background: var(--amber); border-color: var(--amber-2); color: #1a0f00; }
+  .cbtn.round { width: 46px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+  .cbtn svg { width: 20px; height: 20px; fill: currentColor; shape-rendering: crispEdges; }
+
+  /* found words */
+  .side {
+    grid-area: side; background: var(--panel); border: 2px solid var(--line); border-radius: 6px; padding: 14px;
+    display: flex; flex-direction: column; min-height: 0; max-height: 470px; align-self: center; width: 100%;
+  }
+  .side h2 { font: 10px "PS2P", monospace; margin: 0 0 4px; color: var(--text); line-height: 1.6; }
+  .side .sub { font-size: 12px; color: var(--faint); margin-bottom: 10px; }
+  .found { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 16px; overflow-y: auto; font-size: 14px; flex: 1; }
+  .found li { padding: 4px 0; border-bottom: 1px solid var(--line); break-inside: avoid; text-transform: capitalize; }
+  .found li.pg { color: var(--amber-2); font-weight: 700; }
+  .found li.new { animation: pop .5s; }
+  @keyframes pop { 0% { color: var(--good); } 100% { } }
+  .found .none { columns: 1; color: var(--faint); border: 0; text-transform: none; }
+
+  /* modal */
+  .modal { position: fixed; inset: 0; z-index: 50; background: rgba(5, 7, 15, .84); display: grid; place-items: center; padding: 18px; }
+  .modal[hidden] { display: none; }
+  .mcard {
+    width: 100%; max-width: 520px; max-height: 92vh; overflow: auto; background: var(--panel); border: 2px solid var(--line-2);
+    border-radius: 6px; padding: 18px 20px; position: relative;
+  }
+  .mcard h3 { font: 12px "PS2P", monospace; margin: 0 0 12px; color: var(--amber-2); line-height: 1.6; padding-right: 36px; }
+  .mcard p { color: var(--dim); font-size: 14px; line-height: 1.5; margin: 0 0 12px; }
+  .mclose { position: absolute; top: 12px; right: 12px; width: 34px; height: 34px; border-radius: 4px; border: 2px solid var(--line-2); background: transparent; color: var(--text); font: 12px "PS2P", monospace; cursor: pointer; }
+  .mletters { display: flex; gap: 6px; margin-bottom: 12px; }
+  .mletters span { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; background: var(--panel-2); border: 2px solid var(--line-2); font: 11px "PS2P", monospace; padding-left: 2px; }
+  .mletters span.c { background: var(--amber); color: #1a0f00; border-color: var(--amber-2); }
+  .ylist { list-style: none; margin: 0; padding: 0; columns: 3; column-gap: 14px; font-size: 14px; }
+  .ylist li { padding: 3px 0; text-transform: capitalize; break-inside: avoid; }
+  .ylist li.miss { color: var(--faint); }
+  .ylist li.got::before { content: "+ "; color: var(--good); }
+  .ylist li.pg { color: var(--amber-2); font-weight: 700; }
+  .ylist li.pg.miss { color: #8a6a2a; }
+  table.hints { border-collapse: collapse; font: 11px "PS2P", monospace; margin: 4px 0 14px; }
+  table.hints th, table.hints td { padding: 6px 8px; text-align: center; border-bottom: 1px solid var(--line); }
+  table.hints th { color: var(--faint); font-weight: 400; }
+  table.hints td.z { color: var(--line-2); }
+  .twos { font: 10px "PS2P", monospace; line-height: 2.1; color: var(--dim); word-spacing: 6px; }
+
+  @media (max-width: 720px) {
+    .ww { grid-template-columns: 1fr; grid-template-areas: "top" "play" "side"; align-content: start; }
+    .side { max-height: 240px; }
+  }
+  @media (max-width: 420px) {
+    :root { --r: 78px; --tile: 62px; }
+    .tile { font-size: 18px; }
+    .typed { font-size: 18px; }
+    .ylist { columns: 2; }
+    .rank-name { min-width: 0; font-size: 9px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tile, .track .fill { transition: none; }
+    .entry.shake, .pts, .found li.new, .caret { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="ww">
+  <div class="top">
+    <div class="tabs" role="group" aria-label="Mode">
+      <button type="button" data-mode="daily" aria-pressed="true">Daily</button>
+      <button type="button" data-mode="practice" aria-pressed="false">Practice</button>
+    </div>
+    <span class="label" id="puzzle-label"></span>
+    <span class="grow"></span>
+    <button class="tbtn" type="button" id="btn-hints">Hints</button>
+    <button class="tbtn" type="button" id="btn-yesterday">Yesterday</button>
+    <button class="tbtn" type="button" id="btn-new" hidden>New wheel</button>
+  </div>
+
+  <div class="play">
+    <div class="rank" aria-live="polite">
+      <span class="rank-name" id="rank-name">Starter</span>
+      <div class="track" id="track" aria-hidden="true"><div class="fill" id="fill"></div></div>
+    </div>
+    <div class="entry" id="entry">
+      <div class="msg" id="msg" role="status" aria-live="polite"></div>
+      <div class="typed" id="typed" aria-label="Current word"></div>
+    </div>
+    <div class="wheel" id="wheel" role="group" aria-label="Letters"></div>
+    <div class="controls">
+      <button class="cbtn" type="button" id="btn-del">Delete</button>
+      <button class="cbtn round" type="button" id="btn-shuffle" aria-label="Shuffle letters" title="Shuffle (Space)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h3v2H2zM5 6h2v2H5zM7 8h2v2H7zM9 10h3v2H9zM11 8h2v2h-2zM13 10h1v2h-1zM11 12h2v2h-2zM2 10h3v2H2zM5 8h2v2H5zM9 4h3v2H9zM11 2h2v2h-2zM13 4h1v2h-1zM11 6h2v2h-2z"/></svg>
+      </button>
+      <button class="cbtn primary" type="button" id="btn-enter">Enter</button>
+    </div>
+  </div>
+
+  <aside class="side" aria-label="Found words">
+    <h2 id="found-title">0 WORDS</h2>
+    <div class="sub" id="found-sub">Words need 4+ letters and the center letter.</div>
+    <ul class="found" id="found"></ul>
+  </aside>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="mcard" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <button class="mclose" type="button" id="modal-close" aria-label="Close">X</button>
+    <h3 id="modal-title"></h3>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script src="../_shared/gg.js"></script>
+<script src="puzzles.js"></script>
+<script>
+(function () {
+  "use strict";
+  const SLUG = "word-wheel";
+  const P = window.WHEEL_PUZZLES || [];
+  const EPOCH = Date.UTC(2026, 11, 2);   // wheel #1
+  const RANKS = [["Starter", 0], ["Good", 0.08], ["Great", 0.25], ["Superb", 0.45], ["Genius", 0.7], ["Galactic", 1]];
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // ---------- dates (local midnight reset) ----------
+  function dayKey(d) {
+    d = d || new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function dayNum(d) {
+    d = d || new Date();
+    return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - EPOCH) / 86400000);
+  }
+  function shiftDay(n) { const d = new Date(); d.setDate(d.getDate() + n); return d; }
+  const idxFor = (n) => ((n % P.length) + P.length) % P.length;
+
+  // ---------- puzzles ----------
+  function puzzle(i) {
+    const [letters, words] = P[i].split("|");
+    const list = words.split(" ");
+    const pz = { idx: i, center: letters[0], outer: letters.slice(1).split(""), letters: letters.split(""), words: list, set: new Set(list) };
+    pz.max = list.reduce((s, w) => s + points(w), 0);
+    pz.pangrams = list.filter(isPangram);
+    return pz;
+  }
+  function isPangram(w) { return new Set(w).size === 7; }
+  function points(w) { return (w.length === 4 ? 1 : w.length) + (isPangram(w) ? 7 : 0); }
+  function rankIndex(score, max) {
+    let r = 0;
+    RANKS.forEach(([, f], i) => { if (score >= Math.round(f * max)) r = i; });
+    return r;
+  }
+
+  // ---------- save ----------
+  // { mode, daily: {day, idx, letters, found, score, rank}, prev: {day, idx, found},
+  //   practice: {idx, found}, streak, bestStreak, lastDay, totalWords, totalPangrams, longest }
+  let save = GG.load(SLUG, null);
+  if (!save || typeof save !== "object") save = {};
+  save.streak = save.streak || 0;
+  save.bestStreak = save.bestStreak || 0;
+  save.totalWords = save.totalWords || 0;
+  save.totalPangrams = save.totalPangrams || 0;
+  save.longest = save.longest || 0;
+  save.mode = save.mode === "practice" ? "practice" : "daily";
+
+  function rollDaily() {
+    const today = dayKey();
+    const pz = puzzle(idxFor(dayNum()));
+    if (!save.daily || save.daily.day !== today) {
+      if (save.daily && save.daily.found && save.daily.found.length) {
+        save.prev = { day: save.daily.day, idx: save.daily.idx, found: save.daily.found.slice() };
+      }
+      save.daily = { day: today, idx: pz.idx, letters: pz.letters, found: [], score: 0, rank: "Starter" };
+    } else {
+      save.daily.idx = pz.idx;
+      save.daily.letters = pz.letters;
+      save.daily.found = (save.daily.found || []).filter((w) => pz.set.has(w));
+    }
+    const yest = dayKey(shiftDay(-1));
+    if (save.lastDay && save.lastDay !== today && save.lastDay !== yest) save.streak = 0;
+  }
+  function freshPractice() {
+    const todayIdx = idxFor(dayNum());
+    let i = Math.floor(Math.random() * P.length);
+    if (i === todayIdx) i = idxFor(i + 1);
+    save.practice = { idx: i, found: [] };
+  }
+  rollDaily();
+  if (!save.practice || !(save.practice.idx >= 0 && save.practice.idx < P.length)) freshPractice();
+
+  let pz, state, order, cur = "";
+  function persist() { GG.save(SLUG, save); }
+
+  function load() {
+    if (save.mode === "daily") { rollDaily(); state = save.daily; }
+    else state = save.practice;
+    pz = puzzle(state.idx);
+    state.found = (state.found || []).filter((w) => pz.set.has(w));
+    order = pz.outer.slice();
+    cur = "";
+    render();
+  }
+
+  // ---------- sound ----------
+  let ac = null;
+  function actx() {
+    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+    if (ac.state === "suspended") ac.resume();
+    return ac;
+  }
+  function tone(freq, dur, type, vol, when) {
+    const a = actx();
+    if (!a) return;
+    const t = a.currentTime + (when || 0);
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(vol || 0.05, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  const sfx = {
+    key: () => tone(680 + Math.random() * 60, 0.04, "square", 0.025),
+    del: () => tone(300, 0.05, "square", 0.025),
+    shuffle: () => { tone(420, 0.05, "triangle", 0.05); tone(560, 0.05, "triangle", 0.05, 0.05); tone(700, 0.05, "triangle", 0.05, 0.1); },
+    bad: () => { tone(160, 0.14, "sawtooth", 0.035); tone(120, 0.16, "sawtooth", 0.035, 0.08); },
+    ok: (n) => [523, 659, 784, 1047].slice(0, n).forEach((f, i) => tone(f, 0.09, "square", 0.04, i * 0.06)),
+    pangram: () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, 0.1, "square", 0.045, i * 0.07)),
+    rank: () => [392, 523, 659, 784].forEach((f, i) => tone(f, 0.16, "triangle", 0.06, i * 0.1)),
+  };
+
+  // ---------- rendering ----------
+  function renderWheel() {
+    const w = $("wheel");
+    const tiles = [`<button class="tile center" type="button" data-l="${pz.center}" aria-label="${pz.center.toUpperCase()}, center letter">${pz.center.toUpperCase()}</button>`];
+    order.forEach((l, i) => {
+      tiles.push(`<button class="tile" type="button" data-l="${l}" style="--a:${-90 + i * 60}deg" aria-label="${l.toUpperCase()}">${l.toUpperCase()}</button>`);
+    });
+    w.innerHTML = tiles.join("");
+  }
+  function renderTyped() {
+    $("typed").innerHTML = cur.split("").map((ch) => {
+      const cls = ch === pz.center ? "c" : pz.letters.includes(ch) ? "" : "x";
+      return `<span class="${cls}">${ch.toUpperCase()}</span>`;
+    }).join("") + '<span class="caret"></span>';
+  }
+  function score() { return state.found.reduce((s, w) => s + points(w), 0); }
+  function renderRank() {
+    const sc = score(), ri = rankIndex(sc, pz.max);
+    $("rank-name").textContent = RANKS[ri][0];
+    const track = $("track");
+    track.querySelectorAll(".node").forEach((n) => n.remove());
+    const pct = (i) => `calc(6px + (100% - 12px) * ${i / (RANKS.length - 1)})`;
+    RANKS.forEach((r, i) => {
+      const n = document.createElement("div");
+      n.className = "node" + (i <= ri ? " on" : "") + (i === ri ? " cur" : "");
+      n.style.left = pct(i);
+      n.title = `${r[0]}: ${Math.round(r[1] * pz.max)} points`;
+      if (i === ri) n.textContent = sc;
+      track.appendChild(n);
+    });
+    $("fill").style.width = `calc((100% - 12px) * ${ri / (RANKS.length - 1)})`;
+    return ri;
+  }
+  function renderFound(newWord) {
+    const list = state.found.slice().sort();
+    $("found-title").textContent = `${list.length} WORD${list.length === 1 ? "" : "S"}`;
+    $("found-sub").textContent = `${score()} points${state.found.some(isPangram) ? " · full wheel found!" : ""}`;
+    $("found").innerHTML = list.length
+      ? list.map((w) => `<li class="${isPangram(w) ? "pg" : ""} ${w === newWord ? "new" : ""}">${esc(w)}</li>`).join("")
+      : '<li class="none">Nothing yet. Every word must use the center letter.</li>';
+    if (newWord) {
+      const el = $("found").querySelector("li.new");
+      if (el) el.scrollIntoView({ block: "nearest" });
+    }
+  }
+  function render() {
+    document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === save.mode)));
+    if (save.mode === "daily") {
+      const d = new Date();
+      $("puzzle-label").textContent = `WHEEL #${dayNum() + 1} · ${d.toLocaleDateString(undefined, { weekday: "short", day: "2-digit", month: "short" }).toUpperCase()}`;
+    } else {
+      $("puzzle-label").textContent = `PRACTICE #${pz.idx + 1}`;
+    }
+    $("btn-new").hidden = save.mode !== "practice";
+    $("btn-yesterday").hidden = save.mode !== "daily";
+    renderWheel();
+    renderTyped();
+    renderRank();
+    renderFound();
+  }
+
+  // ---------- messages ----------
+  let msgTimer = 0;
+  function say(text, kind) {
+    const m = $("msg");
+    m.textContent = text;
+    m.className = "msg show" + (kind ? " " + kind : "");
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { m.className = "msg"; }, 1300);
+  }
+  function floatPts(n) {
+    const p = document.createElement("div");
+    p.className = "pts";
+    p.textContent = "+" + n;
+    p.style.left = "calc(50% + " + (cur.length * 13 + 16) + "px)";
+    $("entry").appendChild(p);
+    setTimeout(() => p.remove(), 950);
+  }
+
+  // ---------- play ----------
+  let locked = false;
+  function addLetter(ch) {
+    if (locked || cur.length >= 19) return;
+    cur += ch;
+    sfx.key();
+    renderTyped();
+  }
+  function del() {
+    if (locked || !cur) return;
+    cur = cur.slice(0, -1);
+    sfx.del();
+    renderTyped();
+  }
+  function shuffle() {
+    if (locked) return;
+    const w = $("wheel");
+    w.classList.add("spin");
+    sfx.shuffle();
+    setTimeout(() => {
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      renderWheel();
+      requestAnimationFrame(() => w.classList.remove("spin"));
+    }, 180);
+  }
+  function fail(text) {
+    say(text);
+    sfx.bad();
+    const e = $("entry");
+    e.classList.remove("shake"); void e.offsetWidth; e.classList.add("shake");
+    locked = true;
+    setTimeout(() => { cur = ""; locked = false; renderTyped(); }, 650);
+  }
+  function submit() {
+    if (locked) return;
+    const w = cur.toLowerCase();
+    if (!w) return;
+    if (w.length < 4) return fail("Too short");
+    if (w.split("").some((ch) => !pz.letters.includes(ch))) return fail("Bad letters");
+    if (!w.includes(pz.center)) return fail("Missing center letter");
+    if (state.found.includes(w)) return fail("Already found");
+    if (!pz.set.has(w)) return fail("Not in word list");
+
+    const before = rankIndex(score(), pz.max);
+    state.found.push(w);
+    const pts = points(w), pg = isPangram(w);
+    floatPts(pts);
+    cur = "";
+    renderTyped();
+    save.totalWords++;
+    if (pg) save.totalPangrams++;
+    save.longest = Math.max(save.longest, w.length);
+
+    if (save.mode === "daily") {
+      const today = dayKey(), yest = dayKey(shiftDay(-1));
+      if (save.lastDay !== today) {
+        save.streak = save.lastDay === yest ? save.streak + 1 : 1;
+        save.lastDay = today;
+        save.bestStreak = Math.max(save.bestStreak, save.streak);
+      }
+    }
+    const after = renderRank();
+    renderFound(w);
+    if (save.mode === "daily") { state.score = score(); state.rank = RANKS[after][0]; }
+
+    if (pg) { say("FULL WHEEL!", "wow"); sfx.pangram(); }
+    else if (after > before) { say(`RANK UP: ${RANKS[after][0].toUpperCase()}`, "wow"); sfx.rank(); }
+    else { say(w.length === 4 ? "Good!" : w.length < 7 ? "Nice!" : "Awesome!", "good"); sfx.ok(Math.min(4, w.length - 2)); }
+    if (pg && after > before) setTimeout(() => { say(`RANK UP: ${RANKS[after][0].toUpperCase()}`, "wow"); sfx.rank(); }, 1000);
+
+    persist();
+    if (save.mode === "daily") {
+      if (after >= 4) GG.unlock("genius");
+      if (after === 5 && before < 5) {
+        GG.unlock("galactic");
+        setTimeout(() => GG.youWin("Galactic!", `You found all ${pz.words.length} words in today's wheel. Try a practice wheel while you wait for tomorrow.`, {
+          onRestart: () => setMode("practice"),
+        }), 900);
+      }
+    }
+  }
+  function setMode(m) {
+    if (m === save.mode) return;
+    save.mode = m;
+    persist();
+    load();
+  }
+
+  // ---------- modals ----------
+  let lastFocus = null;
+  function openModal(title, html) {
+    lastFocus = document.activeElement;
+    $("modal-title").textContent = title;
+    $("modal-body").innerHTML = html;
+    $("modal").hidden = false;
+    $("modal-close").focus();
+  }
+  function closeModal() {
+    $("modal").hidden = true;
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  function lettersRow(p) {
+    return `<div class="mletters"><span class="c">${p.center.toUpperCase()}</span>${p.outer.map((l) => `<span>${l.toUpperCase()}</span>`).join("")}</div>`;
+  }
+  function showYesterday() {
+    const yp = puzzle(idxFor(dayNum() - 1));
+    const yKey = dayKey(shiftDay(-1));
+    const got = new Set(save.prev && save.prev.day === yKey ? save.prev.found : []);
+    const list = yp.words.map((w) => `<li class="${got.has(w) ? "got" : "miss"} ${isPangram(w) ? "pg" : ""}">${esc(w)}</li>`).join("");
+    const intro = got.size
+      ? `You found <strong>${got.size}</strong> of ${yp.words.length} words (${[...got].reduce((s, w) => s + points(w), 0)} of ${yp.max} points).`
+      : `You didn't play yesterday's wheel. It had ${yp.words.length} words.`;
+    openModal(`YESTERDAY · WHEEL #${dayNum()}`, `${lettersRow(yp)}<p>${intro} Full-wheel words are in gold.</p><ul class="ylist">${list}</ul>`);
+  }
+  function showHints() {
+    const left = pz.words.filter((w) => !state.found.includes(w));
+    const lens = [...new Set(pz.words.map((w) => w.length))].sort((a, b) => a - b);
+    const starts = [...new Set(pz.words.map((w) => w[0]))].sort();
+    const count = (ch, n) => left.filter((w) => w[0] === ch && w.length === n).length;
+    const rows = starts.map((ch) => {
+      const cells = lens.map((n) => { const c = count(ch, n); return `<td class="${c ? "" : "z"}">${c || "-"}</td>`; }).join("");
+      const tot = left.filter((w) => w[0] === ch).length;
+      return `<tr><th>${ch.toUpperCase()}</th>${cells}<td class="${tot ? "" : "z"}">${tot || "-"}</td></tr>`;
+    }).join("");
+    const twos = {};
+    left.forEach((w) => { const k = w.slice(0, 2); twos[k] = (twos[k] || 0) + 1; });
+    const pgLeft = left.filter(isPangram).length;
+    openModal("HINTS", `<p><strong>${left.length}</strong> words left, worth ${left.reduce((s, w) => s + points(w), 0)} points.
+      ${pgLeft ? `${pgLeft} full-wheel word${pgLeft === 1 ? "" : "s"} left.` : "You found every full-wheel word."}</p>
+      ${left.length ? `<p>Words left by first letter and length:</p>
+      <table class="hints"><thead><tr><th></th>${lens.map((n) => `<th>${n}</th>`).join("")}<th>ALL</th></tr></thead><tbody>${rows}</tbody></table>
+      <p>Words left by first two letters:</p><div class="twos">${Object.keys(twos).sort().map((k) => `${k.toUpperCase()}-${twos[k]}`).join(" ")}</div>` : ""}
+      <p style="margin-top:14px">Ranks: ${RANKS.map(([n, f]) => `${n} ${Math.round(f * pz.max)}`).join(" · ")}</p>`);
+  }
+
+  // ---------- input ----------
+  $("wheel").addEventListener("mousedown", (e) => { if (e.target.closest(".tile")) e.preventDefault(); });
+  $("wheel").addEventListener("click", (e) => {
+    const t = e.target.closest(".tile");
+    if (!t) return;
+    t.classList.add("press");
+    setTimeout(() => t.classList.remove("press"), 90);
+    addLetter(t.dataset.l);
+  });
+  document.querySelectorAll(".controls .cbtn").forEach((b) => b.addEventListener("mousedown", (e) => e.preventDefault()));
+  $("btn-del").addEventListener("click", del);
+  $("btn-shuffle").addEventListener("click", shuffle);
+  $("btn-enter").addEventListener("click", submit);
+  document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  $("btn-new").addEventListener("click", () => { freshPractice(); persist(); load(); say("New wheel!", "good"); });
+  $("btn-yesterday").addEventListener("click", showYesterday);
+  $("btn-hints").addEventListener("click", showHints);
+  $("modal-close").addEventListener("click", closeModal);
+  $("modal").addEventListener("click", (e) => { if (e.target === $("modal")) closeModal(); });
+
+  window.addEventListener("keydown", (e) => {
+    if (!$("modal").hidden) {
+      if (e.key === "Escape") { e.preventDefault(); closeModal(); }
+      return;
+    }
+    if (document.getElementById("gg-win-overlay")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const onButton = e.target && e.target.closest && e.target.closest("button");
+    if (/^[a-z]$/i.test(e.key)) { e.preventDefault(); addLetter(e.key.toLowerCase()); }
+    else if (e.key === "Backspace") { e.preventDefault(); del(); }
+    else if (e.key === "Enter" && !onButton) { e.preventDefault(); submit(); }
+    else if (e.key === " " && !onButton) { e.preventDefault(); shuffle(); }
+  });
+
+  // Roll over to the new wheel at local midnight if the page stays open.
+  setInterval(() => {
+    if (save.mode === "daily" && save.daily && save.daily.day !== dayKey()) { load(); say("A new wheel is here!", "wow"); }
+  }, 30000);
+
+  persist();
+  load();
+})();
+</script>
+</body>
+</html>

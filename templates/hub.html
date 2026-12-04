@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}Game Galaxy | Free retro arcade games{% endblock %}
+{% block content %}
+<div class="container page" style="padding-top:0">
+
+  {# B: Greeting #}
+  <section class="greet" aria-labelledby="greet-h">
+    <h1 id="greet-h" class="glow">
+      {% if current_user %}Welcome back, <span class="name">{{ current_user.username }}</span>{% else %}Welcome to Game Galaxy{% endif %}
+    </h1>
+    <div class="stat-chips" id="stat-chips">
+      <span class="chip" data-chip="time" hidden>{{ icon('clock') }}<span>TOTAL PLAYTIME: <b data-v>0m</b></span></span>
+      <span class="chip" data-chip="ach" hidden>{{ icon('trophy', 'trophy') }}<span><b data-v>0</b> ACHIEVEMENTS</span></span>
+      <span class="chip" data-chip="streak" hidden>{{ icon('flame', 'flame') }}<span><b data-v>0</b>-DAY STREAK</span></span>
+      {% if accounts_enabled and not current_user %}
+      <a class="cta-link" href="/signup">{{ icon('cloud') }}Create an account to save your progress</a>
+      {% endif %}
+      <a class="cta-link" href="/games" id="first-visit-cta" hidden>{{ icon('joystick') }}Pick a game to start your first streak</a>
+    </div>
+  </section>
+
+  {# C: Resume #}
+  <section class="section" id="resume" hidden aria-label="Pick up where you left off">
+    <div class="card resume-card">
+      <div class="thumb"><img alt="" id="resume-img"></div>
+      <div class="info">
+        <div class="kicker">Pick up where you left off</div>
+        <h3 id="resume-title"></h3>
+        <p class="muted" id="resume-detail" style="margin:0"></p>
+      </div>
+      <div class="actions"><a class="btn btn-primary btn-lg" id="resume-go" href="#">{{ icon('play') }}RESUME</a></div>
+      <button class="icon-btn dismiss" type="button" aria-label="Dismiss" id="resume-x">{{ icon('x') }}</button>
+    </div>
+  </section>
+
+  {# D: Daily puzzles #}
+  <section class="section" aria-labelledby="daily-h">
+    <div class="section-head daily-head">
+      <h2 class="section-title" id="daily-h">{{ icon('calendar') }}DAILY &mdash; RESETS AT MIDNIGHT</h2>
+      <span class="countdown" id="daily-countdown" aria-live="off">in --h --m</span>
+    </div>
+    <div class="daily-row">
+      {% for d in dailies %}
+      <a class="card daily-card" href="{{ url_for('play', slug=d.slug) }}" data-daily="{{ d.slug }}" data-dir="{{ d.dir }}">
+        <h3>{{ d.title|upper }}</h3>
+        <div class="preview" aria-hidden="true">
+          {% if d.slug == 'daily-word' %}
+            <div class="pv-word">{% for c in ['g','x','y','x','x'] %}<i class="{{ c }}"></i>{% endfor %}{% for _ in range(10) %}<i></i>{% endfor %}</div>
+          {% elif d.slug == 'word-wheel' %}
+            <div class="pv-wheel" id="pv-wheel">
+              {% set pos = [(0,-38),(33,-19),(33,19),(0,38),(-33,19),(-33,-19)] %}
+              {% for x, y in pos %}<span style="--x:{{ x }}px;--y:{{ y }}px">?</span>{% endfor %}
+              <span class="c" style="--x:0px;--y:0px">?</span>
+            </div>
+          {% else %}
+            <div class="pv-chain">{% for c in ['a','a','a','a','b','b','b','b','','','','','','','',''] %}<i class="{{ c }}"></i>{% endfor %}</div>
+          {% endif %}
+        </div>
+        <div class="status" data-status>Not played today</div>
+        <span class="btn btn-primary hover-play" aria-hidden="true">{{ icon('play') }}PLAY</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+
+  {# E: Featured #}
+  <section class="section" aria-labelledby="feat-h">
+    <div class="section-head"><h2 class="section-title">{{ icon('star') }}FEATURED THIS WEEK</h2></div>
+    <div class="card featured" style="--c: {{ featured.color }}">
+      <div class="art"><img src="{{ featured.thumb }}" alt="{{ featured.title }} gameplay"></div>
+      <div class="copy">
+        <span class="kicker">{{ category_by_key[featured.category].name }}</span>
+        <h2 id="feat-h" class="glow">{{ featured.title }}</h2>
+        <p>{{ featured_tagline }}</p>
+        <div class="row">
+          <a class="btn btn-primary btn-lg" href="{{ url_for('play', slug=featured.slug) }}">{{ icon('play') }}PLAY NOW</a>
+          <a href="{{ url_for('play', slug=featured.slug) }}#about">View details</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {# F: Recently played #}
+  <section class="section" id="recent" hidden aria-labelledby="recent-h">
+    <div class="section-head"><h2 class="section-title" id="recent-h">{{ icon('clock') }}RECENTLY PLAYED</h2></div>
+    <div class="scroll-row at-start">
+      <div class="scroll-track" id="recent-track"></div>
+      <button class="scroll-arrow prev" type="button" aria-label="Scroll left">{{ icon('chevron-left') }}</button>
+      <button class="scroll-arrow next" type="button" aria-label="Scroll right">{{ icon('chevron-right') }}</button>
+    </div>
+  </section>
+
+  {# G: Category shelves #}
+  <section class="section" aria-labelledby="all-h">
+    <div class="section-head">
+      <h2 class="section-title" id="all-h">{{ icon('grid') }}ALL GAMES &mdash; <strong>{{ game_count }}</strong> TOTAL</h2>
+      <a class="btn btn-ghost btn-sm" href="/games">BROWSE ALL{{ icon('arrow-right') }}</a>
+    </div>
+    {% for shelf in shelves %}
+    <div class="shelf">
+      <div class="shelf-label">
+        {{ icon(shelf.cat.icon) }}
+        <a class="name" href="/games?cat={{ shelf.cat.key }}">{{ shelf.cat.name }}</a>
+        <span class="count">{{ shelf.games|length }} games</span>
+      </div>
+      <div class="scroll-row at-start">
+        <div class="scroll-track">
+          {% for g in shelf.games %}{{ m.game_card(g, "mini") }}{% endfor %}
+        </div>
+        <button class="scroll-arrow prev" type="button" aria-label="Scroll {{ shelf.cat.name }} left">{{ icon('chevron-left') }}</button>
+        <button class="scroll-arrow next" type="button" aria-label="Scroll {{ shelf.cat.name }} right">{{ icon('chevron-right') }}</button>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  {# H: Achievement ticker (or account CTA for guests) #}
+  <section class="section" aria-label="Achievement progress">
+    {% if accounts_enabled and not current_user %}
+    <div class="card cta-panel">
+      <div>
+        <h3>{{ icon('cloud', 'md') }} CREATE ACCOUNT</h3>
+        <p>Keep your saves, achievements and streaks in the cloud and pick up on any device. Email is optional.</p>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <a class="btn btn-primary" href="/signup">CREATE ACCOUNT</a>
+        <a class="btn btn-secondary" href="/login">LOG IN</a>
+      </div>
+    </div>
+    {% endif %}
+    <div class="panel ticker" id="ticker" {% if accounts_enabled and not current_user %}hidden{% endif %}>
+      <span class="label">{{ icon('trophy') }}ACHIEVEMENT PROGRESS</span>
+      <div class="ticker-window"><div class="ticker-track" id="ticker-track"></div></div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/hub.js?v={{ site_version }}" defer></script>{% endblock %}

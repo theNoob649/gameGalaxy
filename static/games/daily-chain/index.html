@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daily Chain</title>
+<link rel="stylesheet" href="../_shared/game.css">
+<style>
+  @font-face { font-family: "PS2P"; src: url("/static/fonts/press-start-2p.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "InterGG"; src: url("/static/fonts/inter-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+  @font-face { font-family: "InterGG"; src: url("/static/fonts/inter-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+  :root {
+    --bg: #0B0F1E; --panel: #131A32; --panel-2: #1A2240; --line: #2A335A; --line-2: #3A4574;
+    --text: #E8E9F0; --dim: #A3A7BD; --faint: #6B718A; --accent: #8478E6; --accent-2: #9A8FF0;
+    --l0: #4ADE80; --l1: #22D3EE; --l2: #FB923C; --l3: #F472B6;
+  }
+  html, body { background: var(--bg); font-family: "InterGG", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .dc { width: 100%; max-width: 640px; min-height: 100%; margin: 0 auto; padding: 14px 16px 18px; display: flex; flex-direction: column; justify-content: center; gap: 12px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .tabs { display: flex; border: 2px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .tabs button { font: 10px "PS2P", monospace; padding: 10px 12px; background: transparent; color: var(--dim); border: 0; cursor: pointer; text-transform: uppercase; }
+  .tabs button[aria-pressed="true"] { background: var(--l1); color: #04161a; }
+  .label { font: 10px "PS2P", monospace; color: var(--faint); line-height: 1.6; }
+  .grow { flex: 1; }
+  .tbtn { font: 9px "PS2P", monospace; text-transform: uppercase; padding: 9px 10px; border-radius: 4px; background: transparent; color: var(--text); border: 2px solid var(--line-2); cursor: pointer; }
+  .tbtn:hover { border-color: var(--l1); }
+  .tbtn[hidden] { display: none; }
+  .hint { text-align: center; color: var(--dim); font-size: 14px; margin: 0; }
+
+  .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .tile {
+    height: 66px; border-radius: 6px; border: 2px solid var(--line); background: var(--panel-2); color: var(--text);
+    font: 700 15px "InterGG", system-ui, sans-serif; text-transform: uppercase; cursor: pointer; padding: 4px;
+    box-shadow: 0 3px 0 #05070F; transition: background .12s, color .12s, transform .12s, border-color .12s;
+    overflow: hidden; overflow-wrap: anywhere; line-height: 1.15; -webkit-tap-highlight-color: transparent;
+  }
+  .tile.m { font-size: 13px; }
+  .tile.s { font-size: 11px; }
+  .tile:hover { border-color: var(--accent-2); }
+  .tile[aria-pressed="true"] { background: var(--accent); border-color: var(--accent-2); color: #0B0F1E; }
+  .tile:active { transform: translateY(2px); box-shadow: 0 1px 0 #05070F; }
+  .tile.jump { animation: jump .38s ease; }
+  @keyframes jump { 40% { transform: translateY(-10px); } }
+  .tile.shake { animation: shake .4s; }
+  @keyframes shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
+  .group {
+    grid-column: 1 / -1; min-height: 66px; border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #0B0F1E; padding: 8px 10px; text-align: center; animation: reveal .35s ease-out;
+  }
+  @keyframes reveal { from { transform: scale(.92); opacity: 0; } to { transform: none; opacity: 1; } }
+  .group .gn { font: 10px "PS2P", monospace; line-height: 1.6; text-transform: uppercase; }
+  .group .gw { font: 700 14px "InterGG", system-ui, sans-serif; margin-top: 4px; letter-spacing: .02em; }
+  .group.l0 { background: var(--l0); } .group.l1 { background: var(--l1); }
+  .group.l2 { background: var(--l2); } .group.l3 { background: var(--l3); }
+  .group.missed { opacity: .72; }
+
+  .status { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 14px; color: var(--dim); min-height: 22px; }
+  .dots { display: flex; gap: 6px; }
+  .dots i { width: 12px; height: 12px; border-radius: 2px; background: var(--accent); transition: background .2s, transform .2s; }
+  .dots i.used { background: var(--line); transform: scale(.75); }
+  .controls { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .cbtn {
+    font: 10px "PS2P", monospace; text-transform: uppercase; min-height: 46px; padding: 0 16px; border-radius: 4px;
+    background: transparent; color: var(--text); border: 2px solid var(--line-2); cursor: pointer; box-shadow: 0 3px 0 #05070F;
+  }
+  .cbtn:hover:not(:disabled) { border-color: var(--accent-2); }
+  .cbtn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #05070F; }
+  .cbtn.primary { background: var(--accent); border-color: var(--accent-2); color: #0B0F1E; }
+  .cbtn:disabled { opacity: .4; cursor: default; }
+  .msg {
+    position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 20; white-space: nowrap;
+    font: 10px "PS2P", monospace; padding: 9px 12px; border-radius: 4px; background: var(--text); color: var(--bg);
+    opacity: 0; transition: opacity .15s; pointer-events: none;
+  }
+  .msg.show { opacity: 1; }
+  .done { text-align: center; background: var(--panel); border: 2px solid var(--line); border-radius: 6px; padding: 14px; }
+  .done[hidden] { display: none; }
+  .done h2 { font: 12px "PS2P", monospace; margin: 0 0 8px; line-height: 1.6; }
+  .done p { margin: 0 0 12px; color: var(--dim); font-size: 14px; }
+  .done .trail { display: inline-grid; grid-template-columns: repeat(4, 14px); gap: 3px; margin-bottom: 12px; }
+  .done .trail i { width: 14px; height: 14px; border-radius: 2px; }
+  .done .trail i.l0 { background: var(--l0); } .done .trail i.l1 { background: var(--l1); }
+  .done .trail i.l2 { background: var(--l2); } .done .trail i.l3 { background: var(--l3); }
+  @media (max-width: 480px) {
+    .board { gap: 6px; }
+    .tile { height: 58px; font-size: 12px; }
+    .tile.m { font-size: 11px; }
+    .tile.s { font-size: 9px; }
+    .group .gw { font-size: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tile, .dots i { transition: none; }
+    .tile.jump, .tile.shake, .group { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="dc">
+  <div class="top">
+    <div class="tabs" role="group" aria-label="Mode">
+      <button type="button" data-mode="daily" aria-pressed="true">Daily</button>
+      <button type="button" data-mode="practice" aria-pressed="false">Practice</button>
+    </div>
+    <span class="label" id="label"></span>
+    <span class="grow"></span>
+    <button class="tbtn" type="button" id="btn-new" hidden>New chain</button>
+  </div>
+  <p class="hint">Make four groups of four.</p>
+  <div class="board" id="board" role="group" aria-label="Words"></div>
+  <div class="status"><span>Mistakes left:</span><span class="dots" id="dots" aria-hidden="true"></span><span class="sr" id="dots-sr" style="position:absolute;left:-9999px"></span></div>
+  <div class="controls" id="controls">
+    <button class="cbtn" type="button" id="btn-shuffle">Shuffle</button>
+    <button class="cbtn" type="button" id="btn-clear">Deselect</button>
+    <button class="cbtn primary" type="button" id="btn-submit" disabled>Submit</button>
+  </div>
+  <div class="done" id="done" hidden></div>
+</div>
+<div class="msg" id="msg" role="status" aria-live="polite"></div>
+
+<script src="../_shared/gg.js"></script>
+<script src="puzzles.js"></script>
+<script>
+(function () {
+  "use strict";
+  const SLUG = "daily-chain";
+  const P = window.CHAIN_PUZZLES || [];
+  const EPOCH = Date.UTC(2026, 11, 2);   // chain #1
+  const MAX_MISTAKES = 4;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // ---------- dates (local midnight reset) ----------
+  function dayKey(d) {
+    d = d || new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function dayNum() {
+    const d = new Date();
+    return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - EPOCH) / 86400000);
+  }
+  function yesterdayKey() { const d = new Date(); d.setDate(d.getDate() - 1); return dayKey(d); }
+  const idxFor = (n) => ((n % P.length) + P.length) % P.length;
+
+  // ---------- puzzles ----------
+  function groups(i) {
+    return P[i].map((g, lvl) => { const [name, ws] = g.split("|"); return { lvl, name, words: ws.split(" ") }; });
+  }
+  function seeded(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function shuffled(arr, rnd) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  function freshState(idx, seed) {
+    const all = groups(idx).flatMap((g) => g.words);
+    return { idx, solved: [], mistakes: 0, guesses: [], done: false, won: false, order: shuffled(all, seeded(seed)) };
+  }
+
+  // ---------- save ----------
+  // { mode, daily: {day, idx, solved, mistakes, guesses, done, won, order}, practice: {...},
+  //   streak, bestStreak, lastWonDay, solved, perfect, hardFirst, played, practiceSolved }
+  let save = GG.load(SLUG, null);
+  if (!save || typeof save !== "object") save = {};
+  ["streak", "bestStreak", "solved", "perfect", "hardFirst", "played", "practiceSolved"].forEach((k) => { save[k] = save[k] || 0; });
+  save.mode = save.mode === "practice" ? "practice" : "daily";
+
+  function validState(s, idx) {
+    if (!s || s.idx !== idx || !Array.isArray(s.order) || !Array.isArray(s.solved)) return false;
+    const all = new Set(groups(idx).flatMap((g) => g.words));
+    return s.order.every((w) => all.has(w));
+  }
+  function rollDaily() {
+    const today = dayKey(), idx = idxFor(dayNum());
+    if (!save.daily || save.daily.day !== today || !validState(save.daily, idx)) {
+      save.daily = Object.assign({ day: today }, freshState(idx, dayNum() * 7919 + 17));
+    }
+    const wonToday = save.daily.done && save.daily.won;
+    if (!wonToday && save.lastWonDay !== today && save.lastWonDay !== yesterdayKey()) save.streak = 0;
+  }
+  function freshPractice() {
+    const today = idxFor(dayNum());
+    let i = Math.floor(Math.random() * P.length);
+    if (i === today) i = idxFor(i + 1);
+    save.practice = freshState(i, Math.floor(Math.random() * 1e9));
+  }
+  rollDaily();
+  if (!save.practice || !validState(save.practice, save.practice.idx)) freshPractice();
+  function persist() { GG.save(SLUG, save); }
+
+  let state, gs, selected = new Set(), busy = false;
+
+  // ---------- sound ----------
+  let ac = null;
+  function tone(freq, dur, type, vol, when) {
+    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; } }
+    if (ac.state === "suspended") ac.resume();
+    const t = ac.currentTime + (when || 0);
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(vol || 0.05, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  const sfx = {
+    pick: () => tone(720, 0.04, "square", 0.025),
+    unpick: () => tone(480, 0.04, "square", 0.025),
+    shuffle: () => { tone(420, 0.05, "triangle", 0.05); tone(560, 0.05, "triangle", 0.05, 0.05); },
+    right: (lvl) => [523, 659, 784, 1047].map((f) => f * (1 + lvl * 0.06)).forEach((f, i) => tone(f, 0.1, "square", 0.04, i * 0.07)),
+    wrong: () => { tone(170, 0.16, "sawtooth", 0.035); tone(125, 0.2, "sawtooth", 0.035, 0.1); },
+    close: () => { tone(440, 0.08, "triangle", 0.05); tone(415, 0.12, "triangle", 0.05, 0.09); },
+  };
+
+  // ---------- rendering ----------
+  function sizeClass(w) { return w.length >= 10 ? "s" : w.length >= 8 ? "m" : ""; }
+  function groupHTML(g, missed) {
+    return `<div class="group l${g.lvl}${missed ? " missed" : ""}" role="status"><div class="gn">${esc(g.name)}</div><div class="gw">${g.words.map(esc).join(", ")}</div></div>`;
+  }
+  function render() {
+    document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === save.mode)));
+    const d = new Date();
+    $("label").textContent = save.mode === "daily"
+      ? `CHAIN #${dayNum() + 1} · ${d.toLocaleDateString(undefined, { weekday: "short", day: "2-digit", month: "short" }).toUpperCase()}`
+      : `PRACTICE #${state.idx + 1}`;
+    $("btn-new").hidden = save.mode !== "practice";
+
+    const solvedGroups = state.solved.map((l) => gs[l]);
+    let html = solvedGroups.map((g) => groupHTML(g)).join("");
+    if (state.done && !state.won) html += gs.filter((g) => !state.solved.includes(g.lvl)).map((g) => groupHTML(g, true)).join("");
+    else {
+      html += state.order.map((w) => `<button class="tile ${sizeClass(w)}" type="button" data-w="${esc(w)}" aria-pressed="${selected.has(w)}">${esc(w)}</button>`).join("");
+    }
+    $("board").innerHTML = html;
+
+    const left = MAX_MISTAKES - state.mistakes;
+    $("dots").innerHTML = Array.from({ length: MAX_MISTAKES }, (_, i) => `<i class="${i < left ? "" : "used"}"></i>`).join("");
+    $("dots-sr").textContent = `${left} mistakes left`;
+    $("controls").hidden = state.done;
+    $("btn-submit").disabled = selected.size !== 4 || busy;
+    $("btn-clear").disabled = !selected.size || busy;
+    renderDone();
+  }
+  function renderDone() {
+    const box = $("done");
+    if (!state.done) { box.hidden = true; return; }
+    const trail = state.guesses.map((key) => {
+      const ws = key.split(" ");
+      return ws.map((w) => `<i class="l${gs.find((g) => g.words.includes(w)).lvl}"></i>`).join("");
+    }).join("");
+    const head = state.won ? (state.mistakes ? "CHAIN COMPLETE" : "FLAWLESS!") : "CHAIN BROKEN";
+    let text;
+    if (save.mode === "daily") {
+      text = state.won ? `Solved with ${state.mistakes} mistake${state.mistakes === 1 ? "" : "s"}. Streak: ${save.streak} day${save.streak === 1 ? "" : "s"}.`
+        : "Better luck tomorrow. The groups are shown above.";
+      text += ` Chain #${dayNum() + 2} arrives at midnight.`;
+    } else {
+      text = state.won ? `Solved with ${state.mistakes} mistake${state.mistakes === 1 ? "" : "s"}.` : "The groups are shown above.";
+    }
+    box.innerHTML = `<h2>${head}</h2><div class="trail" aria-hidden="true">${trail}</div><p>${esc(text)}</p>
+      <button class="cbtn primary" type="button" id="btn-again">${save.mode === "daily" ? "Play a practice chain" : "New chain"}</button>`;
+    box.hidden = false;
+    $("btn-again").addEventListener("click", newPractice);
+  }
+
+  // ---------- messages ----------
+  let msgTimer = 0;
+  function say(text) {
+    const m = $("msg");
+    m.textContent = text;
+    m.classList.add("show");
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => m.classList.remove("show"), 1500);
+  }
+
+  // ---------- play ----------
+  function toggle(w) {
+    if (busy || state.done) return;
+    if (selected.has(w)) { selected.delete(w); sfx.unpick(); }
+    else if (selected.size < 4) { selected.add(w); sfx.pick(); }
+    else return;
+    const t = document.querySelector(`.tile[data-w="${w}"]`);
+    if (t) t.setAttribute("aria-pressed", String(selected.has(w)));
+    $("btn-submit").disabled = selected.size !== 4;
+    $("btn-clear").disabled = !selected.size;
+  }
+  function tilesFor(words) { return words.map((w) => document.querySelector(`.tile[data-w="${w}"]`)).filter(Boolean); }
+  function submit() {
+    if (busy || state.done || selected.size !== 4) return;
+    const pick = [...selected];
+    const key = pick.slice().sort().join(" ");
+    if (state.guesses.includes(key)) { say("Already guessed!"); return; }
+    busy = true;
+    $("btn-submit").disabled = true;
+    tilesFor(state.order.filter((w) => selected.has(w))).forEach((t, i) => setTimeout(() => t.classList.add("jump"), i * 70));
+    setTimeout(() => judge(pick, key), 420);
+  }
+  function judge(pick, key) {
+    state.guesses.push(key);
+    const hit = gs.find((g) => !state.solved.includes(g.lvl) && pick.every((w) => g.words.includes(w)));
+    if (hit) {
+      if (!state.solved.length && hit.lvl === 3) state.hardFirst = true;
+      state.solved.push(hit.lvl);
+      state.order = state.order.filter((w) => !hit.words.includes(w));
+      selected.clear();
+      sfx.right(hit.lvl);
+      if (state.solved.length === 4) finish(true);
+      busy = false;
+      persist();
+      render();
+      return;
+    }
+    const best = Math.max(...gs.filter((g) => !state.solved.includes(g.lvl)).map((g) => pick.filter((w) => g.words.includes(w)).length));
+    state.mistakes++;
+    tilesFor(pick).forEach((t) => { t.classList.remove("jump"); void t.offsetWidth; t.classList.add("shake"); });
+    if (best === 3 && state.mistakes < MAX_MISTAKES) { say("One away..."); sfx.close(); } else sfx.wrong();
+    setTimeout(() => {
+      busy = false;
+      if (state.mistakes >= MAX_MISTAKES) { selected.clear(); finish(false); }
+      persist();
+      render();
+    }, 450);
+  }
+  function finish(won) {
+    state.done = true;
+    state.won = won;
+    if (won && state.hardFirst) save.hardFirst++;
+    if (won && !state.mistakes) save.perfect++;
+    if (save.mode === "daily") {
+      save.played++;
+      if (won) {
+        const today = dayKey();
+        save.streak = save.lastWonDay === yesterdayKey() ? save.streak + 1 : 1;
+        save.lastWonDay = today;
+        save.bestStreak = Math.max(save.bestStreak, save.streak);
+        save.solved++;
+      } else {
+        save.streak = 0;
+      }
+    } else if (won) save.practiceSolved++;
+    persist();
+    const after = { onRestart: newPractice };
+    setTimeout(() => {
+      if (won) {
+        const sub = state.mistakes ? `Solved with ${state.mistakes} mistake${state.mistakes === 1 ? "" : "s"}.` : "Not a single mistake. Flawless!";
+        GG.youWin("Chain complete!", save.mode === "daily" ? `${sub} Streak: ${save.streak}.` : sub, after);
+      } else {
+        GG.youLose("Chain broken", "Press Continue to see the groups.", after);
+      }
+    }, 700);
+  }
+  function newPractice() {
+    freshPractice();
+    save.mode = "practice";
+    persist();
+    load();
+  }
+  function load() {
+    if (save.mode === "daily") { rollDaily(); state = save.daily; } else state = save.practice;
+    gs = groups(state.idx);
+    selected = new Set();
+    busy = false;
+    render();
+  }
+
+  // ---------- input ----------
+  $("board").addEventListener("click", (e) => { const t = e.target.closest(".tile"); if (t) toggle(t.dataset.w); });
+  $("btn-submit").addEventListener("click", submit);
+  $("btn-clear").addEventListener("click", () => { if (busy) return; selected.clear(); sfx.unpick(); render(); });
+  $("btn-shuffle").addEventListener("click", () => {
+    if (busy || state.done) return;
+    state.order = shuffled(state.order, Math.random);
+    sfx.shuffle();
+    persist();
+    render();
+  });
+  $("btn-new").addEventListener("click", newPractice);
+  document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.mode === save.mode) return;
+    save.mode = b.dataset.mode;
+    persist();
+    load();
+  }));
+  window.addEventListener("keydown", (e) => {
+    if (document.getElementById("gg-win-overlay")) return;
+    if (e.key === "Enter" && selected.size === 4) { e.preventDefault(); submit(); }
+  });
+  setInterval(() => {
+    if (save.mode === "daily" && save.daily && save.daily.day !== dayKey()) { load(); say("A new chain is here!"); }
+  }, 30000);
+
+  persist();
+  load();
+})();
+</script>
+</body>
+</html>

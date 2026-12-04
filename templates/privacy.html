@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Privacy | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container page">
+  <article class="prose">
+    <h1 class="glow">PRIVACY POLICY</h1>
+    <p class="updated">Last updated 2 December 2026</p>
+    <p>The short version: Game Galaxy collects as little as it can, never sells anything, and has no ads or tracking cookies.</p>
+
+    <h2>IF YOU PLAY WITHOUT AN ACCOUNT</h2>
+    <p>Everything stays in your browser's local storage on your device: game saves, settings, stats and achievements. None of it is sent to our server. Clearing your browser data, or using <a href="/settings">Settings &rarr; Data &rarr; Clear</a>, deletes it.</p>
+
+    <h2>IF YOU MAKE AN ACCOUNT</h2>
+    <p>We store:</p>
+    <ul>
+      <li><strong>Your username</strong> and a one-way hash of your password. We never see or store your actual password.</li>
+      <li><strong>Your email, only if you give one.</strong> It's used for one thing: sending a password-reset link when you ask for one. No newsletters, no marketing.</li>
+      <li><strong>Game saves, settings, stats and achievements</strong>, so they can follow you between devices. Save contents are stored as opaque data and are not analyzed.</li>
+      <li><strong>A record of each play session</strong> (which game, when, for how long, and the final score), which powers your stats and recent plays.</li>
+      <li><strong>Login sessions:</strong> the browser type and, when available, the country of each logged-in device, so you can review and sign out of them. We never store your IP address.</li>
+    </ul>
+
+    <h2>COOKIES</h2>
+    <p>We use two strictly necessary cookies: <span class="mono">gg_session</span> keeps you logged in (only if you have an account), and <span class="mono">gg_csrf</span> protects forms from cross-site attacks. There are no advertising or tracking cookies.</p>
+
+    <h2>ANALYTICS AND ERRORS</h2>
+    <p>If enabled, we use Plausible for page-view counts. It's privacy-friendly, uses no cookies and collects no personal data. Server errors may be reported to an error-monitoring service without personal information attached.</p>
+
+    <h2>PUBLIC PROFILES</h2>
+    <p>If you have an account, your username, avatar, join date, stats and non-secret achievements appear at <span class="mono">/profile/your-name</span>. You can make your profile private in Settings. Your email is never shown.</p>
+
+    <h2>THIRD PARTIES</h2>
+    <p>Trivia questions are fetched from Open Trivia DB when you play Trivia. We don't share your data with anyone else.</p>
+
+    <h2>YOUR CONTROLS</h2>
+    <ul>
+      <li>Download everything we hold about you: Settings &rarr; Account &rarr; Download my data.</li>
+      <li>Delete individual cloud saves from your profile page.</li>
+      <li>Delete your account and all of its data: Settings &rarr; Account &rarr; Delete account. It's immediate and permanent.</li>
+    </ul>
+
+    <h2>CHILDREN</h2>
+    <p>Game Galaxy is meant for everyone. Accounts don't need an email or any personal details, and we don't knowingly collect personal information from children.</p>
+
+    <h2>CHANGES</h2>
+    <p>If this policy changes, the date at the top changes too, and big changes show up in the <a href="/changelog">changelog</a>.</p>
+  </article>
+</div>
+{% endblock %}

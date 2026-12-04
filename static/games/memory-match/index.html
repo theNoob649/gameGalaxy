@@ -6,186 +6,409 @@
 <title>Memory Match</title>
 <link rel="stylesheet" href="../_shared/game.css">
 <style>
-  .mm-grid {
-    display: grid;
-    gap: 8px;
-    margin: 0 auto;
+  @font-face { font-family: "PS2P"; src: url("/static/fonts/press-start-2p.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "InterGG"; src: url("/static/fonts/inter-400.woff2") format("woff2"); font-display: swap; }
+  :root {
+    --bg: #0B0F1E; --panel: #131A32; --panel-2: #1A2240; --line: #2A335A; --line-2: #3A4574;
+    --text: #E8E9F0; --dim: #A3A7BD; --faint: #6B718A; --accent: #FF6B9D; --good: #4ADE80;
+    --card: 80px; --gap: 8px;
   }
-  .mm-card {
-    width: 80px; height: 80px;
-    perspective: 600px;
-    cursor: pointer;
+  html, body { background: var(--bg); font-family: "InterGG", system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  .mm { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px 12px; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+  .seg { display: flex; border: 2px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .seg button { font: 10px "PS2P", monospace; padding: 10px 11px; background: transparent; color: var(--dim); border: 0; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #1a0610; }
+  .sel { display: flex; align-items: center; gap: 8px; font: 9px "PS2P", monospace; color: var(--faint); }
+  .sel select {
+    font: 10px "PS2P", monospace; color: var(--text); background: var(--panel-2); border: 2px solid var(--line-2);
+    border-radius: 4px; padding: 8px 8px; cursor: pointer;
   }
-  .mm-card-inner {
-    position: relative; width: 100%; height: 100%;
-    transition: transform 0.4s;
-    transform-style: preserve-3d;
+  .cbtn {
+    font: 10px "PS2P", monospace; text-transform: uppercase; min-height: 40px; padding: 0 14px; border-radius: 4px;
+    background: var(--accent); color: #1a0610; border: 2px solid #ff9ec0; cursor: pointer; box-shadow: 0 3px 0 #05070F;
   }
-  .mm-card.flipped .mm-card-inner,
-  .mm-card.matched .mm-card-inner { transform: rotateY(180deg); }
-  .mm-face {
-    position: absolute; inset: 0;
-    border-radius: 12px;
-    display: grid; place-items: center;
-    backface-visibility: hidden;
-    font-size: 36px;
-    border: 1px solid var(--border);
+  .cbtn:active { transform: translateY(2px); box-shadow: 0 1px 0 #05070F; }
+  .hud { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; font: 10px "PS2P", monospace; color: var(--faint); }
+  .hud b { color: var(--text); font-weight: 400; margin-left: 6px; }
+  .hud b.best { color: #FFE800; }
+
+  .board { display: grid; grid-template-columns: repeat(var(--n), var(--card)); gap: var(--gap); }
+  .card {
+    width: var(--card); height: var(--card); padding: 0; border: 0; background: none; cursor: pointer; perspective: 600px;
+    -webkit-tap-highlight-color: transparent; border-radius: 6px;
   }
-  .mm-front {
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    color: white;
+  .card:focus-visible { outline: 3px solid #FFE800; outline-offset: 2px; }
+  .inner { position: relative; display: block; width: 100%; height: 100%; transition: transform .32s; transform-style: preserve-3d; }
+  .card.up .inner, .card.done .inner { transform: rotateY(180deg); }
+  .face { position: absolute; inset: 0; border-radius: 6px; backface-visibility: hidden; -webkit-backface-visibility: hidden; display: grid; place-items: center; }
+  .back {
+    background-color: var(--panel-2); border: 2px solid var(--line-2); box-shadow: 0 3px 0 #05070F;
+    background-image: radial-gradient(var(--line-2) 1px, transparent 1.6px); background-size: 8px 8px; background-position: 2px 2px;
   }
-  .mm-back {
-    transform: rotateY(180deg);
-    background: var(--panel);
+  .back::after { content: "?"; font: calc(var(--card) * .3) "PS2P", monospace; color: var(--accent); text-shadow: 2px 2px 0 #05070F; }
+  .card:hover .back { border-color: var(--accent); }
+  .front { transform: rotateY(180deg); background: #0E1430; border: 2px solid var(--line-2); }
+  .front img { width: 76%; height: 76%; image-rendering: pixelated; image-rendering: crisp-edges; pointer-events: none; }
+  .card.done .front { border-color: var(--good); box-shadow: 0 0 12px rgba(74, 222, 128, .35); animation: matched .45s; }
+  .card.miss .front { border-color: #FF5A5A; }
+  @keyframes matched { 50% { transform: rotateY(180deg) scale(1.08); } }
+  .msg { min-height: 18px; font-size: 13px; color: var(--dim); text-align: center; }
+  @media (prefers-reduced-motion: reduce) {
+    .inner { transition: none; }
+    .card.done .front { animation: none; }
   }
-  .mm-card.matched .mm-back { background: rgba(52, 211, 153, 0.18); border-color: var(--good); }
-  .mm-size-pick { display: flex; gap: 6px; }
-  .mm-size-pick button.active { border-color: var(--accent); color: var(--text); }
 </style>
 </head>
 <body>
-<div class="game-shell">
-  <div class="game-hud">
-    <span>Moves: <strong id="moves">0</strong></span>
-    <span>Time: <strong id="time">0.0s</strong></span>
-    <span>Best: <strong id="best">-</strong></span>
-    <div class="mm-size-pick">
-      <button class="game-btn" data-size="4">4×4</button>
-      <button class="game-btn" data-size="6">6×6</button>
+<div class="mm">
+  <div class="bar">
+    <div class="seg" id="grid-pick" role="group" aria-label="Grid size">
+      <button type="button" data-n="4">4x4</button>
+      <button type="button" data-n="6">6x6</button>
+      <button type="button" data-n="8">8x8</button>
     </div>
-    <button class="game-btn primary" id="newGame">New game</button>
+    <label class="sel">THEME
+      <select id="theme">
+        <option value="sprites">Arcade</option>
+        <option value="animals">Animals</option>
+        <option value="fruit">Fruit</option>
+        <option value="letters">Letters</option>
+        <option value="numbers">Numbers</option>
+        <option value="flags">Flags</option>
+      </select>
+    </label>
+    <button class="cbtn" type="button" id="new">New game</button>
   </div>
-  <div id="grid" class="mm-grid"></div>
-  <div class="game-message" id="msg">Match every pair.</div>
+  <div class="hud" aria-live="off">
+    <span>MOVES<b id="moves">0</b></span>
+    <span>TIME<b id="time">0.0</b></span>
+    <span>PAIRS<b id="pairs">0/8</b></span>
+    <span>BEST<b id="best" class="best">-</b></span>
+  </div>
+  <div class="board" id="board" role="grid" aria-label="Cards"></div>
+  <div class="msg" id="msg" role="status" aria-live="polite">Flip two cards at a time. Match every pair.</div>
 </div>
+
 <script src="../_shared/gg.js"></script>
+<script src="../_shared/pixel.js"></script>
 <script>
-const SLUG = "memory-match";
-const SYMBOLS = ["🦊","🐼","🐸","🦄","🐙","🦋","🐢","🦉","🐝","🦀","🐳","🦩","🐧","🦊","🐵","🐰","🦘","🦒"];
-let size = 4;
-let cards = [];
-let flipped = [];
-let matches = 0;
-let moves = 0;
-let startTs = 0;
-let timerId = null;
-let locked = false;
-let bestTimes = GG.load(SLUG, {}) || {};
+(function () {
+  "use strict";
+  const SLUG = "memory-match";
+  const THEMES = ["sprites", "animals", "fruit", "letters", "numbers", "flags"];
+  const COLORS = [["#FF3131", "red"], ["#4ADE80", "green"], ["#FFE800", "yellow"], ["#8478E6", "purple"],
+                  ["#22D3EE", "cyan"], ["#FB923C", "orange"], ["#F472B6", "pink"], ["#E8E9F0", "white"]];
+  const PAL = { w: "#FFFFFF", k: "#0B0F1E", b: "#1E3A8A", y: "#FFE800", o: "#FB6A3C", c: "#00E5FF", r: "#FF3131",
+                g: "#39FF14", d: "#15803D", p: "#FF9EC7", l: "#E7D8C0", s: "#CBD5E1" };
+  const $ = (id) => document.getElementById(id);
 
-const grid = document.getElementById("grid");
-const movesEl = document.getElementById("moves");
-const timeEl = document.getElementById("time");
-const bestEl = document.getElementById("best");
-const msgEl = document.getElementById("msg");
+  // ---------------------------------------------------------------- art
+  // '#' = the card's color, '%' = a darker shade of it, letters = PAL, '.' = empty.
+  const ART = {
+    // arcade sprites (16x16)
+    ghost: ["................", "......####......", "....########....", "...##########...", "..##ww####ww##..", "..#wwww##wwww#..", "..#wwbb##wwbb#..", ".##wwbb##wwbb##.", ".###ww####ww###.", ".##############.", ".##############.", ".##############.", ".##############.", ".##.###..###.##.", ".#...##..##...#.", "................"],
+    heart: ["................", "................", "...##.....##....", "..####...####...", ".##ww##.######..", ".#ww##########..", ".#w###########..", ".#############..", "..###########...", "...#########....", "....#######.....", ".....#####......", "......###.......", ".......#........", "................", "................"],
+    star: ["................", ".......##.......", "......####......", "......####......", ".....######.....", "################", ".######kk######.", "..############..", "...##########...", "....########....", "....########....", "...####..####...", "...###....###...", "..###......###..", "..##........##..", "................"],
+    ufo: ["................", "................", "................", "................", "......cccc......", ".....cccccc.....", "....cccwcccc....", "..############..", ".##############.", "################", ".#y##y##y##y##y.", "..%%%%%%%%%%%%..", "....%%%%%%%%....", "................", "................", "................"],
+    coin: ["................", ".....%%%%%%.....", "...%%######%%...", "..%##########%..", "..%###%%%####%..", ".%#####%######%.", ".%#####%######%.", ".%#####%######%.", ".%#####%######%.", ".%#####%######%.", ".%#####%######%.", "..%###%%%####%..", "..%##########%..", "...%%######%%...", ".....%%%%%%.....", "................"],
+    rocket: ["................", ".......##.......", "......####......", "......#cc#......", ".....##cc##.....", ".....######.....", ".....######.....", ".....######.....", "....########....", "...##########...", "...%%.####.%%...", "...%..####..%...", "......o..o......", "......oyyo......", ".......yy.......", "................"],
+    mushroom: ["................", ".....######.....", "...##ww######...", "..##wwww##ww##..", ".###ww####www##.", ".##########ww##.", ".#ww###########.", ".#ww##wwww#####.", ".#####wwww#####.", "..############..", ".....llllll.....", "....llkllkll....", "....llllllll....", "....llllllll....", ".....llllll.....", "................"],
+    pawn: ["................", "................", "......####......", ".....##w###.....", ".....#w####.....", "......####......", ".....######.....", "......####......", "......####......", ".....######.....", "....########....", "...##########...", "...%%%%%%%%%%...", "................", "................", "................"],
+    // animals (12x12)
+    cat: [".k........k.", "kak......kak", "kaak....kaak", "kaaakkkkaaak", "kaaaaaaaaaak", "kawkaaaawkak", "kaaaaaaaaaak", "kaaaakkaaaak", "k%aaaaaaaa%k", ".k%%aaaa%%k.", "..kkkkkkkk..", "............"],
+    fish: ["............", "............", ".....####...", "%...######..", "%%.####kw##.", "%%%#########", "%%%#########", "%%.########.", "%...######..", ".....####...", "............", "............"],
+    frog: ["............", ".www....www.", "wwkw....wkww", "#ww######ww#", "############", "############", "#k########k#", "##kkkkkkkk##", "############", ".##########.", "%%%%....%%%%", "............"],
+    bunny: ["..##....##..", "..#p#..#p#..", "..#p#..#p#..", "..#p#..#p#..", "..########..", ".##########.", ".#k######k#.", ".####pp####.", ".####ww####.", "..########..", "...######...", "............"],
+    owl: ["............", ".#........#.", ".##......##.", ".##########.", "#www####www#", "#wkw####wkw#", "#www#oo#www#", "#####oo#####", "#%%%%%%%%%%#", "#%%%%%%%%%%#", ".##########.", "..o.o..o.o.."],
+    turtle: ["............", "............", "....####....", "...#%##%#.ll", "..#%%##%%#lk", ".##########l", ".##########.", "..ll....ll..", "............", "............", "............", "............"],
+    bird: ["................", "................", "................", ".....######.....", "....##wwww##....", "...###wwwkw#....", "..####wwwww#o...", ".###########ooo.", ".##ww######oo...", ".#wwww#######...", ".##ww#######....", "..#########.....", "....#####.......", "................", "................", "................"],
+    snake: ["................", "................", "...%%%%%%%%%%...", "..%##########%..", "..%#%##%##%##%..", "..%##########%..", "..%##%##%##%#%..", "..%##########%..", "..%#%##%##%##%..", "..%##########%..", "..%##%##%##%#%..", "..%##########%..", "...%%%%%%%%%%...", "................", "................", "................"],
+    // fruit (12x12)
+    apple: [".....k......", ".....kgg....", "..###k####..", ".##########.", "#w#########%", "#w#########%", "###########%", "###########%", ".#########%.", ".#########%.", "..###..###..", "............"],
+    cherry: ["......dd....", ".....d..d...", "....d...d...", "...d....d...", "..d.....d...", ".###...###..", "#####.#####.", "#w###.#w###.", "#####.#####.", "%###%.%###%.", ".%%%...%%%..", "............"],
+    pear: ["......d.....", "......d.....", ".....###....", "....#####...", "....#####...", "...#w#####..", "..#w#######.", "..#########.", ".#########%.", ".#########%.", "..#######%..", "....%%%%...."],
+    grapes: [".....d......", "....dgg.....", ".##.##.##...", ".#%.#%.#%...", "..##.##.##..", "..#%.#%.#%..", "...##.##....", "...#%.#%....", "....##......", "....#%......", "............", "............"],
+    citrus: ["......dg....", "....####....", "..########..", ".##w#######.", ".#w########.", "############", "###########%", "###########%", ".#########%.", ".########%%.", "...%%%%%%...", "............"],
+    berry: ["............", "...g.gg.g...", "..gggggggg..", ".##########.", "#y###y###y##", "############", "##y###y###y#", ".##########.", "..#y###y##..", "...######...", "....####....", ".....##....."],
+    melon: ["............", "............", "............", "g##########g", "gw#k###k##wg", ".gw######wg.", "..gw#k##wg..", "...gwwwwg...", "....gggg....", "............", "............", "............"],
+    banana: ["..........k.", ".........##.", ".........##.", "........###.", ".......###..", "......####..", "....#####...", "..######....", "k######.....", ".%%%%%......", "............", "............"],
+  };
+  const BASES = {
+    sprites: ["ghost", "heart", "star", "ufo", "coin", "rocket", "mushroom", "pawn"],
+    animals: ["cat", "fish", "frog", "bunny", "owl", "turtle", "bird", "snake"],
+    fruit: ["apple", "cherry", "pear", "grapes", "citrus", "berry", "melon", "banana"],
+  };
 
-function shuffle(a) {
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
+  function shade(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round(v * f));
+    return "#" + c.map((v) => v.toString(16).padStart(2, "0")).join("");
   }
-  return a;
-}
+  function canvas16() { const c = document.createElement("canvas"); c.width = 16; c.height = 16; return c; }
+  function drawArt(rows, color) {
+    const c = canvas16(), x = c.getContext("2d");
+    const ox = Math.floor((16 - rows[0].length) / 2), oy = Math.floor((16 - rows.length) / 2);
+    const dark = shade(color, 0.62);
+    rows.forEach((row, y) => {
+      for (let i = 0; i < row.length; i++) {
+        const ch = row[i];
+        if (ch === ".") continue;
+        x.fillStyle = ch === "#" || ch === "a" ? color : ch === "%" ? dark : PAL[ch] || color;
+        x.fillRect(ox + i, oy + y, 1, 1);
+      }
+    });
+    return c.toDataURL();
+  }
+  const DIGITS = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
+                  "111100111001111", "111100111101111", "111001010010010", "111101111101111", "111101111001111"];
+  function drawNumber(n, color) {
+    const c = canvas16(), x = c.getContext("2d");
+    const s = String(n), w = s.length * 3 + (s.length - 1);
+    const ox = Math.floor((16 - w * 2) / 2), oy = 3;
+    x.fillStyle = color;
+    [...s].forEach((d, k) => {
+      const bits = DIGITS[+d];
+      for (let i = 0; i < 15; i++) if (bits[i] === "1") x.fillRect(ox + (k * 4 + (i % 3)) * 2, oy + Math.floor(i / 3) * 2, 2, 2);
+    });
+    return c.toDataURL();
+  }
+  function drawLetter(ch, color) {
+    const c = canvas16(), x = c.getContext("2d");
+    if (window.PX) PX.text(x, ch, 3, 1, 2, color);
+    return c.toDataURL();
+  }
+  // Fictional flags: 8 layouts x color sets.
+  const FLAGS = [
+    (x, a, b, c) => { band(x, a, 0, 3); band(x, b, 3, 4); band(x, c, 7, 3); },
+    (x, a, b, c) => { col(x, a, 0, 5); col(x, b, 5, 4); col(x, c, 9, 5); },
+    (x, a, b) => { fill(x, a); x.fillStyle = b; x.fillRect(5, 0, 2, 10); x.fillRect(0, 4, 14, 2); },
+    (x, a, b) => { fill(x, a); x.fillStyle = b; for (let y = 0; y < 10; y++) x.fillRect(Math.round(y * 1.4), y, 14, 1); },
+    (x, a, b) => { fill(x, a); x.fillStyle = b; x.fillRect(5, 2, 4, 6); x.fillRect(4, 3, 6, 4); },
+    (x, a, b, c) => { for (let y = 0; y < 10; y += 2) band(x, (y / 2) % 2 ? b : a, y, 2); x.fillStyle = c; x.fillRect(0, 0, 6, 6); },
+    (x, a, b, c) => { band(x, a, 0, 5); band(x, b, 5, 5); x.fillStyle = c; for (let y = 0; y < 10; y++) x.fillRect(0, y, 5 - Math.abs(4.5 - y), 1); },
+    (x, a, b, c) => { fill(x, a); x.fillStyle = b; for (let y = 0; y < 10; y++) { const w = 7 - Math.abs(4.5 - y) * 1.5; x.fillRect(7 - w, y, w * 2, 1); } x.fillStyle = c; x.fillRect(6, 4, 2, 2); },
+  ];
+  function fill(x, c) { x.fillStyle = c; x.fillRect(0, 0, 14, 10); }
+  function band(x, c, y, h) { x.fillStyle = c; x.fillRect(0, y, 14, h); }
+  function col(x, c, x0, w) { x.fillStyle = c; x.fillRect(x0, 0, w, 10); }
+  function drawFlag(p, colors) {
+    const c = canvas16(), x = c.getContext("2d");
+    x.fillStyle = "#05070F"; x.fillRect(0, 2, 16, 12);
+    x.save(); x.translate(1, 3);
+    x.beginPath(); x.rect(0, 0, 14, 10); x.clip();
+    FLAGS[p](x, colors[0], colors[1], colors[2]);
+    x.restore();
+    return c.toDataURL();
+  }
 
-function newGame() {
-  if (timerId) clearInterval(timerId);
-  startTs = 0;
-  moves = 0; matches = 0; flipped = []; locked = false;
-  movesEl.textContent = "0";
-  timeEl.textContent = "0.0s";
-  msgEl.textContent = "Match every pair.";
-  const pairCount = (size * size) / 2;
-  const picks = SYMBOLS.slice(0, pairCount);
-  const deck = shuffle(picks.concat(picks).map((sym, i) => ({ sym, id: i })));
-  cards = deck;
-  grid.style.gridTemplateColumns = `repeat(${size}, 80px)`;
-  grid.innerHTML = "";
-  deck.forEach((card, idx) => {
-    const el = document.createElement("div");
-    el.className = "mm-card";
-    el.dataset.idx = idx;
-    el.innerHTML = `
-      <div class="mm-card-inner">
-        <div class="mm-face mm-front">?</div>
-        <div class="mm-face mm-back">${card.sym}</div>
-      </div>`;
-    el.addEventListener("click", () => onFlip(idx, el));
-    grid.appendChild(el);
-  });
-  updateBest();
-}
-
-function startTimerIfNeeded() {
-  if (startTs) return;
-  startTs = performance.now();
-  timerId = setInterval(() => {
-    timeEl.textContent = ((performance.now() - startTs) / 1000).toFixed(1) + "s";
-  }, 100);
-}
-
-function onFlip(idx, el) {
-  if (locked) return;
-  if (el.classList.contains("flipped") || el.classList.contains("matched")) return;
-  startTimerIfNeeded();
-  el.classList.add("flipped");
-  flipped.push({ idx, el });
-  if (flipped.length === 2) {
-    moves++;
-    movesEl.textContent = moves;
-    const [a, b] = flipped;
-    if (cards[a.idx].sym === cards[b.idx].sym) {
-      a.el.classList.add("matched"); b.el.classList.add("matched");
-      flipped = [];
-      matches++;
-      if (matches === cards.length / 2) onWin();
+  // 32 faces per theme: { key, label, url }
+  const faceCache = {};
+  function faces(theme) {
+    if (faceCache[theme]) return faceCache[theme];
+    const out = [];
+    if (BASES[theme]) {
+      BASES[theme].forEach((name, b) => {
+        for (let v = 0; v < 4; v++) {
+          const [hex, cname] = COLORS[(b + v * 2) % 8];
+          out.push({ key: `${name}-${cname}`, label: `${cname} ${name}`, url: drawArt(ART[name], hex) });
+        }
+      });
+    } else if (theme === "letters") {
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach((ch, i) => {
+        const [hex, cname] = COLORS[i % 8];
+        out.push({ key: ch + cname, label: `${cname} letter ${ch}`, url: drawLetter(ch, hex) });
+      });
+      "AEIOUY".split("").forEach((ch) => {
+        const i = ch.charCodeAt(0) - 65, [hex, cname] = COLORS[(i + 4) % 8];
+        out.push({ key: ch + cname, label: `${cname} letter ${ch}`, url: drawLetter(ch, hex) });
+      });
+    } else if (theme === "numbers") {
+      for (let n = 1; n <= 32; n++) {
+        const [hex, cname] = COLORS[n % 8];
+        out.push({ key: "n" + n, label: `${cname} number ${n}`, url: drawNumber(n, hex) });
+      }
     } else {
-      locked = true;
-      setTimeout(() => {
-        a.el.classList.remove("flipped");
-        b.el.classList.remove("flipped");
-        flipped = [];
-        locked = false;
-      }, 700);
+      FLAGS.forEach((_, p) => {
+        for (let v = 0; v < 4; v++) {
+          const cs = [0, 3, 5].map((o) => COLORS[(p + v * 2 + o) % 8]);
+          out.push({ key: `f${p}-${v}`, label: `${cs.map((c) => c[1]).join(", ")} flag`, url: drawFlag(p, cs.map((c) => c[0])) });
+        }
+      });
+    }
+    return (faceCache[theme] = out);
+  }
+
+  // ---------------------------------------------------------------- save
+  // { best: {"4": {moves, time}, "6": ..., "8": ...}, games, wins, themesWon, gridsWon, grid, theme }
+  let save = GG.load(SLUG, null);
+  if (!save || typeof save !== "object") save = {};
+  if (!save.best) {
+    // Old saves were { "4": bestSeconds, "6": bestSeconds }.
+    const best = {};
+    Object.keys(save).forEach((k) => { if (/^\d+$/.test(k) && typeof save[k] === "number") best[k] = { moves: null, time: Math.round(save[k] * 10) / 10 }; });
+    save = { best };
+  }
+  save.games = save.games || 0;
+  save.wins = save.wins || 0;
+  save.themesWon = Array.isArray(save.themesWon) ? save.themesWon : [];
+  save.gridsWon = Array.isArray(save.gridsWon) ? save.gridsWon : [];
+  if (![4, 6, 8].includes(save.grid)) save.grid = 4;
+  if (!THEMES.includes(save.theme)) save.theme = "sprites";
+  function persist() { GG.save(SLUG, save); }
+
+  // ---------------------------------------------------------------- sound
+  let ac = null;
+  function tone(freq, dur, type, vol, when) {
+    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; } }
+    if (ac.state === "suspended") ac.resume();
+    const t = ac.currentTime + (when || 0);
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || "square";
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(vol || 0.05, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  const sfx = {
+    flip: () => tone(620, 0.035, "square", 0.025),
+    match: () => { tone(784, 0.08, "square", 0.045); tone(1047, 0.12, "square", 0.045, 0.07); },
+    miss: () => tone(196, 0.12, "triangle", 0.05),
+  };
+
+  // ---------------------------------------------------------------- game
+  let n, deck, up, matched, moves, wrong, startTs, timerId, pending;
+  function shuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  function fit() {
+    const bar = document.querySelector(".bar").offsetHeight + document.querySelector(".hud").offsetHeight + $("msg").offsetHeight + 60;
+    const gap = n >= 8 ? 5 : n >= 6 ? 6 : 8;
+    const w = (window.innerWidth - 28 - gap * (n - 1)) / n;
+    const h = (window.innerHeight - bar - gap * (n - 1)) / n;
+    const size = Math.max(30, Math.floor(Math.min(w, h, n === 4 ? 112 : 96)));
+    document.documentElement.style.setProperty("--card", size + "px");
+    document.documentElement.style.setProperty("--gap", gap + "px");
+    document.documentElement.style.setProperty("--n", n);
+  }
+  function fmtTime(s) { return s.toFixed(1); }
+  function renderBest() {
+    const b = save.best[String(n)];
+    $("best").textContent = b ? `${b.moves != null ? b.moves + " MV" : ""}${b.moves != null && b.time != null ? " / " : ""}${b.time != null ? fmtTime(b.time) + "S" : ""}` : "-";
+  }
+  function newGame() {
+    clearInterval(timerId);
+    clearTimeout(pending && pending.timer);
+    pending = null;
+    n = save.grid;
+    const pairs = (n * n) / 2;
+    const picks = shuffle(faces(save.theme).slice()).slice(0, pairs);
+    deck = shuffle(picks.concat(picks).map((f) => f));
+    up = []; matched = new Set(); moves = 0; wrong = 0; startTs = 0;
+    document.querySelectorAll("#grid-pick button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.n === n)));
+    $("theme").value = save.theme;
+    $("moves").textContent = "0";
+    $("time").textContent = "0.0";
+    $("pairs").textContent = `0/${pairs}`;
+    $("msg").textContent = "Flip two cards at a time. Match every pair.";
+    renderBest();
+    fit();
+    $("board").innerHTML = deck.map((f, i) =>
+      `<button class="card" type="button" data-i="${i}" aria-label="Card ${i + 1}, face down"><span class="inner"><span class="face back"></span><span class="face front"><img src="${f.url}" alt=""></span></span></button>`).join("");
+  }
+  function cardEl(i) { return $("board").children[i]; }
+  function setUp(i, on) {
+    const el = cardEl(i);
+    el.classList.toggle("up", on);
+    el.setAttribute("aria-label", `Card ${i + 1}, ${on ? deck[i].label : "face down"}`);
+  }
+  function settlePending() {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.cards.forEach((i) => { setUp(i, false); cardEl(i).classList.remove("miss"); });
+    pending = null;
+  }
+  function flip(i) {
+    if (matched.has(i) || up.includes(i)) return;
+    settlePending();
+    if (!startTs) {
+      startTs = performance.now();
+      timerId = setInterval(() => { $("time").textContent = fmtTime((performance.now() - startTs) / 1000); }, 100);
+    }
+    setUp(i, true);
+    sfx.flip();
+    up.push(i);
+    if (up.length < 2) return;
+    moves++;
+    $("moves").textContent = moves;
+    const [a, b] = up;
+    up = [];
+    if (deck[a].key === deck[b].key) {
+      matched.add(a); matched.add(b);
+      [a, b].forEach((k) => cardEl(k).classList.add("done"));
+      sfx.match();
+      $("pairs").textContent = `${matched.size / 2}/${deck.length / 2}`;
+      $("msg").textContent = `Match: ${deck[a].label}.`;
+      if (matched.size === deck.length) win();
+    } else {
+      wrong++;
+      [a, b].forEach((k) => cardEl(k).classList.add("miss"));
+      sfx.miss();
+      pending = { cards: [a, b], timer: setTimeout(settlePending, 850) };
     }
   }
-}
-
-function onWin() {
-  clearInterval(timerId);
-  const elapsed = (performance.now() - startTs) / 1000;
-  const key = String(size);
-  const prev = bestTimes[key];
-  let line = `Solved in ${moves} moves and ${elapsed.toFixed(1)}s.`;
-  let newBest = false;
-  if (prev == null || elapsed < prev) {
-    bestTimes[key] = elapsed;
-    GG.save(SLUG, bestTimes);
-    line += " New best!";
-    newBest = true;
-    updateBest();
+  function win() {
+    clearInterval(timerId);
+    const t = Math.round(((performance.now() - startTs) / 1000) * 10) / 10;
+    $("time").textContent = fmtTime(t);
+    const key = String(n), prev = save.best[key] || { moves: null, time: null };
+    const bestMoves = prev.moves == null || moves < prev.moves;
+    const bestTime = prev.time == null || t < prev.time;
+    save.best[key] = { moves: bestMoves ? moves : prev.moves, time: bestTime ? t : prev.time };
+    save.games++;
+    save.wins++;
+    if (!save.themesWon.includes(save.theme)) save.themesWon.push(save.theme);
+    if (!save.gridsWon.includes(n)) save.gridsWon.push(n);
+    persist();
+    renderBest();
+    if (n === 4 && wrong === 0) GG.unlock("perfect");
+    if (n === 4 && t < 30) GG.unlock("speed");
+    if ([4, 6, 8].every((g) => save.gridsWon.includes(g))) GG.unlock("all-grids");
+    if (THEMES.every((th) => save.themesWon.includes(th))) GG.unlock("all-themes");
+    const notes = [];
+    if (bestMoves && prev.moves != null) notes.push("fewest moves");
+    if (bestTime && prev.time != null) notes.push("fastest time");
+    const sub = `${n}x${n} cleared in ${moves} moves and ${fmtTime(t)}s.` + (wrong === 0 ? " Not one wrong flip!" : "") + (notes.length ? ` New best: ${notes.join(" and ")}!` : "");
+    $("msg").textContent = sub;
+    setTimeout(() => GG.youWin("Board clear!", sub, { onRestart: newGame }), 500);
   }
-  msgEl.textContent = line;
-  GG.youWin("You Win!", `${size}×${size} cleared in ${elapsed.toFixed(1)}s, ${moves} moves.${newBest ? " New best!" : ""}`);
-}
 
-function updateBest() {
-  const t = bestTimes[String(size)];
-  bestEl.textContent = t == null ? "-" : t.toFixed(1) + "s";
-}
-
-document.querySelectorAll(".mm-size-pick button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    size = parseInt(btn.dataset.size, 10);
-    document.querySelectorAll(".mm-size-pick button").forEach((b) =>
-      b.classList.toggle("active", b === btn)
-    );
-    newGame();
+  // ---------------------------------------------------------------- input
+  $("board").addEventListener("click", (e) => { const c = e.target.closest(".card"); if (c) flip(+c.dataset.i); });
+  $("board").addEventListener("keydown", (e) => {
+    const c = e.target.closest(".card");
+    if (!c) return;
+    const i = +c.dataset.i;
+    const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -n, ArrowDown: n }[e.key];
+    if (d === undefined) return;
+    e.preventDefault();
+    const j = i + d;
+    if (j >= 0 && j < deck.length) cardEl(j).focus();
   });
-});
-document.querySelector(".mm-size-pick button[data-size='4']").classList.add("active");
-document.getElementById("newGame").addEventListener("click", newGame);
+  document.querySelectorAll("#grid-pick button").forEach((b) => b.addEventListener("click", () => {
+    save.grid = +b.dataset.n;
+    persist();
+    newGame();
+  }));
+  $("theme").addEventListener("change", () => { save.theme = $("theme").value; persist(); newGame(); });
+  $("new").addEventListener("click", newGame);
+  let rt = 0;
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(fit, 80); });
 
-newGame();
+  newGame();
+})();
 </script>
 </body>
 </html>

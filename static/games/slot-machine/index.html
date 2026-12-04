@@ -118,7 +118,7 @@
         <li><span>3x 7 . jackpot</span> <strong>x100</strong></li>
         <li><span>3x BAR</span> <strong>x40</strong></li>
         <li><span>3x bell</span> <strong>x20</strong></li>
-        <li><span>3x watermelon</span> <strong>x12</strong></li>
+        <li><span>3x melon</span> <strong>x12</strong></li>
         <li><span>3x orange</span> <strong>x8</strong></li>
         <li><span>3x lemon</span> <strong>x5</strong></li>
         <li><span>3x cherry</span> <strong>x3</strong></li>
@@ -130,8 +130,8 @@
 <script src="../_shared/gg.js"></script>
 <script>
 const SLUG = "slot-machine";
-const SYMBOLS = ["🍒","🍋","🍊","🍉","🔔","BAR","7"];
-const PAYOUTS = { "🍒": 3, "🍋": 5, "🍊": 8, "🍉": 12, "🔔": 20, "BAR": 40, "7": 100 };
+const SYMBOLS = ["cherry","lemon","orange","melon","bell","BAR","7"];
+const PAYOUTS = { cherry: 3, lemon: 5, orange: 8, melon: 12, bell: 20, BAR: 40, "7": 100 };
 const WEIGHT = [12, 10, 8, 6, 4, 2, 1];  // probability weights; 7 is rarest
 
 let saved = GG.load(SLUG, { chips: 1000, best: 1000, spins: 0 }) || {};
@@ -156,8 +156,26 @@ lastWinEl.textContent = 0;
 function symbolHtml(sym) {
   if (sym === "BAR") return '<span style="font-weight:800;font-size:34px;color:#fcd34d;">BAR</span>';
   if (sym === "7")   return '<span style="font-weight:900;font-size:54px;color:#dc2626;">7</span>';
-  return sym;
+  return FRUIT_SVG[sym] || sym;
 }
+// Pixel-art reel symbols (12x12), drawn as crisp SVG.
+function pixelSvg(rows, pal, px) {
+  let r = "";
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) { const c = pal[row[x]]; if (c) r += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/>`; } });
+  return `<svg viewBox="0 0 ${rows[0].length} ${rows.length}" width="${px}" height="${px}" shape-rendering="crispEdges" role="img" aria-label="${pal.name}">${r}</svg>`;
+}
+const CITRUS = ["......dg....", "....####....", "..########..", ".##w#######.", ".#w########.", "############", "###########%", "###########%", ".#########%.", ".########%%.", "...%%%%%%...", "............"];
+const FRUIT_ART = {
+  cherry: [["......dd....", ".....d..d...", "....d...d...", "...d....d...", "..d.....d...", ".###...###..", "#####.#####.", "#w###.#w###.", "#####.#####.", "%###%.%###%.", ".%%%...%%%..", "............"],
+           { name: "cherry", "#": "#FF3131", "%": "#A51D1D", w: "#FFD1D1", d: "#22C55E" }],
+  lemon: [CITRUS, { name: "lemon", "#": "#FFE800", "%": "#B8A600", w: "#FFFBD1", d: "#15803D", g: "#22C55E" }],
+  orange: [CITRUS, { name: "orange", "#": "#FB923C", "%": "#B45F1E", w: "#FFE3CC", d: "#15803D", g: "#22C55E" }],
+  melon: [["............", "............", "............", "g##########g", "gw#k###k##wg", ".gw######wg.", "..gw#k##wg..", "...gwwwwg...", "....gggg....", "............", "............", "............"],
+          { name: "melon", "#": "#FF4D6D", k: "#0B0F1E", w: "#F1F5F9", g: "#22C55E" }],
+  bell: [["............", ".....##.....", "....####....", "...######...", "...#w####...", "..#w######..", "..#w######..", "..########..", ".##########.", "%%%%%%%%%%%%", ".....%%.....", "............"],
+         { name: "bell", "#": "#FCD34D", "%": "#B7791F", w: "#FFF7D6" }],
+};
+const FRUIT_SVG = Object.fromEntries(Object.entries(FRUIT_ART).map(([k, [rows, pal]]) => [k, pixelSvg(rows, pal, 64)]));
 
 function weightedPick() {
   const total = WEIGHT.reduce((a, b) => a + b, 0);
@@ -252,7 +270,7 @@ async function spin() {
     const mult = PAYOUTS[finals[0]];
     win = bet * mult;
     line = `3x ${finals[0]} . ${mult}x`;
-  } else if (finals.filter((s) => s === "🍒").length >= 2) {
+  } else if (finals.filter((s) => s === "cherry").length >= 2) {
     win = bet * 2;
     line = "2x cherry . 2x";
   }
@@ -278,7 +296,7 @@ spinBtn.addEventListener("click", spin);
 // init reels at rest
 for (const id of ["r0","r1","r2"]) {
   const el = document.getElementById(id);
-  el.innerHTML = ["🍒","🍋","🍊"].map((s) => `<div class="sm-sym">${symbolHtml(s)}</div>`).join("");
+  el.innerHTML = ["cherry","lemon","orange"].map((s) => `<div class="sm-sym">${symbolHtml(s)}</div>`).join("");
 }
 </script>
 </body>

@@ -1,0 +1,62 @@
+{# Reusable template pieces. Import with: {% import "_macros.html" as m %} #}
+
+{% macro game_card(g, variant="grid") -%}
+{%- set cat = category_by_key[g.category] -%}
+<a class="game-card {{ variant if variant != 'grid' }}{% if not g.playable %} disabled{% endif %}"
+   href="{{ url_for('play', slug=g.slug) }}"
+   style="--c: {{ g.color }}"
+   data-slug="{{ g.slug }}" data-dir="{{ g.dir }}" data-cat="{{ g.category }}" data-title="{{ g.title|lower }}"
+   data-blurb="{{ g.blurb|lower }}" data-i="{{ g.index }}" data-rec="{{ g.rec }}" data-diff="{{ g.difficulty }}"
+   {% if not g.playable %}aria-disabled="true"{% endif %}
+   aria-label="{{ g.title }}{% if not g.playable %} (being fixed){% endif %}">
+  <div class="thumb">
+    <img src="{{ g.thumb }}" alt="" loading="lazy" decoding="async" width="440" height="360">
+    <div class="play-overlay"><span>{{ icon('play') }}{{ 'PLAY' if g.playable else 'BEING FIXED' }}</span></div>
+    {% if variant == "grid" %}<span class="badge cat-badge">{{ cat.chip }}</span>{% endif %}
+  </div>
+  <div class="body">
+    <div>
+      <div class="title">{{ g.title }}</div>
+      {% if variant == "grid" %}<div class="desc">{{ g.blurb }}</div>{% endif %}
+    </div>
+    {% if variant == "grid" %}<span class="btn btn-primary btn-sm list-play">{{ icon('play') }}PLAY</span>{% endif %}
+  </div>
+</a>
+{%- endmacro %}
+
+{% macro key(label) -%}<kbd>{{ label }}</kbd>{%- endmacro %}
+{% macro ikey(name, label) -%}<kbd aria-label="{{ label }}">{{ icon(name) }}</kbd>{%- endmacro %}
+
+{% macro control_token(t) -%}
+{%- if t == "arrows" -%}<span class="keys" aria-label="Arrow keys">{{ ikey('key-up','Up') }}{{ ikey('key-left','Left') }}{{ ikey('key-down','Down') }}{{ ikey('key-right','Right') }}</span>
+{%- elif t == "wasd" -%}<span class="keys" aria-label="W A S D">{{ key('W') }}{{ key('A') }}{{ key('S') }}{{ key('D') }}</span>
+{%- elif t == "leftright" -%}<span class="keys">{{ ikey('key-left','Left') }}{{ ikey('key-right','Right') }}</span>
+{%- elif t == "updown" -%}<span class="keys">{{ ikey('key-up','Up') }}{{ ikey('key-down','Down') }}</span>
+{%- elif t == "ws" -%}<span class="keys">{{ key('W') }}{{ key('S') }}</span>
+{%- elif t == "ad" -%}<span class="keys">{{ key('A') }}{{ key('D') }}</span>
+{%- elif t == "key-up" -%}{{ ikey('key-up','Up') }}
+{%- elif t == "key-down" -%}{{ ikey('key-down','Down') }}
+{%- elif t == "space" -%}{{ key('SPACE') }}
+{%- elif t == "enter" -%}{{ key('ENTER') }}
+{%- elif t == "backspace" -%}{{ key('BKSP') }}
+{%- elif t == "click" -%}<kbd>{{ icon('mouse') }}CLICK</kbd>
+{%- elif t == "rclick" -%}<kbd>{{ icon('mouse') }}R-CLICK</kbd>
+{%- elif t == "move" -%}<kbd>{{ icon('mouse') }}MOVE</kbd>
+{%- elif t == "drag" -%}<kbd>{{ icon('hand') }}DRAG</kbd>
+{%- elif t == "tap" -%}<kbd>{{ icon('tap') }}TAP</kbd>
+{%- elif t == "type" -%}<kbd>{{ icon('keyboard') }}TYPE</kbd>
+{%- else -%}{{ key(t) }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro controls(game) -%}
+<ul class="controls-list">
+  {% for tokens, action in game.controls %}
+  <li><span class="keys">{% for t in tokens %}{{ control_token(t) }}{% if not loop.last %}<span class="faint" aria-hidden="true">/</span>{% endif %}{% endfor %}</span><span>{{ action }}</span></li>
+  {% endfor %}
+</ul>
+{%- endmacro %}
+
+{% macro wordmark() -%}
+<span class="wm" aria-hidden="true"><span>G</span><span>A</span><span>M</span><span>E</span><span> </span><span>G</span><span>A</span><span>L</span><span>A</span><span>X</span><span>Y</span></span><span class="sr-only">Game Galaxy</span>
+{%- endmacro %}

@@ -1,2 +1,8 @@
 Flask>=3.0
 gunicorn>=21.2
+# Accounts and cloud saves (only used when DATABASE_URL is set)
+SQLAlchemy>=2.0
+psycopg[binary]>=3.1
+argon2-cffi>=23.1
+# Error reporting (only used when SENTRY_DSN is set)
+sentry-sdk[flask]>=2.0

@@ -1,32 +1,132 @@
-<!doctype html>
-<html lang="en">
+{% import "_macros.html" as m with context %}<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-font="md" data-crt="on" data-glow="on" data-motion="auto">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}Game Galaxy{% endblock %}</title>
-  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
-  <link rel="icon" href="{{ url_for('static', filename='img/logo-32.png') }}" type="image/png" sizes="32x32">
-  <link rel="icon" href="{{ url_for('static', filename='img/logo-192.png') }}" type="image/png" sizes="192x192">
-  <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/logo-180.png') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <meta name="description" content="{% block description %}Game Galaxy is a free retro arcade: {{ game_count }} browser games, daily puzzles, achievements and streaks. No downloads, no ads.{% endblock %}">
+  <meta name="theme-color" content="#0B0F1E">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/img/logo-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="/static/img/logo-180.png">
+  <link rel="preload" href="/static/fonts/press-start-2p.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/css/fonts.css?v={{ site_version }}">
+  <link rel="stylesheet" href="/static/css/site.css?v={{ site_version }}">
+  <script>
+  /* Apply saved appearance settings before first paint (no theme flash). */
+  (function () {
+    var s = {};
+    try { s = JSON.parse(localStorage.getItem("gg:settings:v1") || "{}") || {}; } catch (e) {}
+    var d = document.documentElement, mq = window.matchMedia;
+    var theme = s.theme || "system";
+    if (theme === "system") theme = mq && mq("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    d.dataset.theme = theme;
+    d.dataset.font = s.fontSize || "md";
+    d.dataset.crt = s.crt === false ? "off" : "on";
+    d.dataset.glow = s.glow === false ? "off" : "on";
+    var reduce = mq && mq("(prefers-reduced-motion: reduce)").matches;
+    d.dataset.motion = s.motion === "full" ? "full" : (s.motion === "reduced" || (reduce && s.motion !== "full")) ? "reduced" : "auto";
+    var tints = { none: "transparent", purple: "rgba(132,120,230,0.04)", orange: "rgba(251,106,60,0.04)",
+      green: "rgba(74,222,128,0.04)", blue: "rgba(0,229,255,0.04)", rose: "rgba(255,62,181,0.04)" };
+    d.style.setProperty("--tint", tints[s.tint || "purple"] || tints.purple);
+    if (s.accent && /^#[0-9a-f]{6}$/i.test(s.accent) && s.accent.toLowerCase() !== "#8478e6") {
+      window.__ggAccent = s.accent;
+    }
+  })();
+  </script>
+  {% if plausible_domain %}<script defer data-domain="{{ plausible_domain }}" src="https://plausible.io/js/script.js"></script>{% endif %}
   {% block head %}{% endblock %}
 </head>
-<body>
-  <header class="site-header">
-    <a class="brand" href="{{ url_for('home') }}">
-      <img class="brand-mark" src="{{ url_for('static', filename='img/logo-64.png') }}" alt="Game Galaxy" width="36" height="36">
-      <span class="brand-name">Game Galaxy</span>
-    </a>
-  </header>
+<body class="page-{{ page }}">
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+  <div class="bg-tint" aria-hidden="true"></div>
+  <div class="bg-scanlines" aria-hidden="true"></div>
+  <div class="bg-vignette" aria-hidden="true"></div>
 
-  <main class="site-main">
+  <header class="marquee" role="banner">
+    <div class="container marquee-inner">
+      <nav class="nav-left" aria-label="Main">
+        <button class="icon-btn hamburger" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav" data-action="menu">{{ icon('menu') }}</button>
+        <a class="nav-link" href="/" {% if page == 'hub' %}aria-current="page"{% endif %}>{{ icon('home') }}<span class="lbl">HUB</span></a>
+        <a class="nav-link" href="/games" {% if page == 'games' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span class="lbl">GAMES</span></a>
+        <a class="nav-link" href="/profile" {% if page == 'profile' %}aria-current="page"{% endif %}>{{ icon('user') }}<span class="lbl">PROFILE</span></a>
+        <a class="nav-link" href="/settings" {% if page == 'settings' %}aria-current="page"{% endif %}>{{ icon('gear') }}<span class="lbl">SETTINGS</span></a>
+      </nav>
+      <a class="wordmark" href="/" aria-label="Game Galaxy home">{{ icon('rocket') }}{{ m.wordmark() }}</a>
+      <div class="nav-right">
+        <span class="today-date" id="today-date">{{ today.strftime('%a %d %b %Y')|upper }}</span>
+        {% if current_user %}
+          <a class="user-pill" href="/profile" title="Your profile"><span class="avatar">{{ icon(current_user.avatar or 'rocket') }}</span><span class="name">{{ current_user.username }}</span></a>
+        {% elif accounts_enabled %}
+          <a class="btn btn-secondary btn-sm" href="/login?next={{ request.path|urlencode }}">LOG IN</a>
+        {% else %}
+          <a class="user-pill" href="/profile" title="Your stats on this device"><span class="avatar">{{ icon('joystick') }}</span><span class="name">Player 1</span></a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile">
+    <a href="/">{{ icon('home') }}HUB</a>
+    <a href="/games">{{ icon('grid') }}ALL GAMES</a>
+    <a href="/profile">{{ icon('user') }}PROFILE</a>
+    <a href="/settings">{{ icon('gear') }}SETTINGS</a>
+    {% if accounts_enabled and not current_user %}<a href="/login">{{ icon('door') }}LOG IN</a>{% endif %}
+  </nav>
+
+  <main id="main" tabindex="-1">
     {% block content %}{% endblock %}
   </main>
 
-  <footer class="site-footer">
-    <span>Made by Evander S. Saves stay on your device.</span>
+  <footer class="site-footer" role="contentinfo">
+    <div class="container footer-grid">
+      <div>
+        <h4>ABOUT</h4>
+        <p>A free retro arcade with {{ game_count }} browser games. No downloads, no ads, no tracking cookies.</p>
+        <ul><li><a href="/about">About Game Galaxy</a></li><li><a href="/changelog">Changelog</a></li></ul>
+      </div>
+      <div>
+        <h4>LEGAL</h4>
+        <ul><li><a href="/privacy">Privacy</a></li><li><a href="/terms">Terms</a></li></ul>
+      </div>
+      <div>
+        <h4>SOCIAL</h4>
+        <p class="faint">No social media, on purpose.</p>
+      </div>
+      <div>
+        <h4>CREDITS</h4>
+        <ul>
+          <li class="muted">Made by Evander S.</li>
+          <li class="faint">Fonts: Press Start 2P, Inter, JetBrains Mono (OFL)</li>
+          <li class="faint">Trivia: Open Trivia DB (CC BY-SA)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <span>{% if accounts_enabled %}Saves stay on your device, plus the cloud if you log in.{% else %}Saves stay on your device.{% endif %}</span>
+      <span class="mono">v1.0.0 &middot; build {{ site_version }}</span>
+    </div>
   </footer>
 
+  <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+  <div class="sr-only" id="live-assertive" aria-live="assertive"></div>
+  <div class="shutter" id="shutter" aria-hidden="true"></div>
+
+  <template id="whats-new-tpl">
+    <div class="notes">
+      <p class="muted">{{ latest_notes.title }} &middot; <span class="mono">{{ latest_notes.date }}</span></p>
+      {% if latest_notes.added %}<h3>Added</h3><ul>{% for n in latest_notes.added %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      {% if latest_notes.changed %}<h3>Changed</h3><ul>{% for n in latest_notes.changed %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      {% if latest_notes.removed %}<h3>Removed</h3><ul>{% for n in latest_notes.removed %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+    </div>
+  </template>
+
+  <script id="gg-page" type="application/json">{{ page_data() }}</script>
+  <script>window.GG_SPRITE = {{ sprite_url|tojson }};</script>
+  <script src="/gg-data.js?v={{ site_version }}" defer></script>
+  <script src="/static/js/gg-core.js?v={{ site_version }}" defer></script>
+  <script src="/static/js/bg.js?v={{ site_version }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

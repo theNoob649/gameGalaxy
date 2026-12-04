@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Changelog | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container page">
+  <div class="prose">
+    <h1 class="glow">CHANGELOG</h1>
+    {% for r in changelog %}
+    <section class="card release">
+      <h2>{{ r.title|upper }}</h2>
+      <div class="when">{{ r.date }} &middot; build {{ r.version }}</div>
+      {% if r.added %}<h3>Added</h3><ul>{% for n in r.added %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      {% if r.changed %}<h3>Changed</h3><ul>{% for n in r.changed %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+      {% if r.removed %}<h3>Removed</h3><ul>{% for n in r.removed %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+    </section>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

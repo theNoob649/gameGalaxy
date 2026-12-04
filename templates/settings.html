@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% block title %}Settings | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container page">
+  <h1 class="page-title glow">SETTINGS</h1>
+  <p class="page-sub">{% if current_user %}Saved to your account and this device.{% else %}Saved on this device.{% endif %}</p>
+
+  <div class="settings-layout">
+    <div class="settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+      <button role="tab" id="tab-appearance" aria-controls="panel-appearance" aria-selected="true">{{ icon('palette') }}APPEARANCE</button>
+      <button role="tab" id="tab-audio" aria-controls="panel-audio" aria-selected="false" tabindex="-1">{{ icon('speaker') }}AUDIO</button>
+      <button role="tab" id="tab-gameplay" aria-controls="panel-gameplay" aria-selected="false" tabindex="-1">{{ icon('gamepad') }}GAMEPLAY</button>
+      {% if current_user %}<button role="tab" id="tab-account" aria-controls="panel-account" aria-selected="false" tabindex="-1">{{ icon('user') }}ACCOUNT</button>{% endif %}
+      <button role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" tabindex="-1">{{ icon('disk') }}DATA</button>
+      <button role="tab" id="tab-about" aria-controls="panel-about" aria-selected="false" tabindex="-1">{{ icon('info') }}ABOUT</button>
+    </div>
+
+    <div>
+      {# ---------------- Appearance ---------------- #}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-appearance" aria-labelledby="tab-appearance">
+        <h2>APPEARANCE</h2>
+        <p class="muted">Changes apply instantly.</p>
+        <div class="setting stack">
+          <div><div class="s-name" id="lbl-theme">Theme</div><div class="s-help">System follows your device's light or dark mode.</div></div>
+          <div class="theme-previews" role="radiogroup" aria-labelledby="lbl-theme" data-setting="theme">
+            <button type="button" class="theme-opt" role="radio" data-value="light"><span class="pv light"><i></i><i></i><i></i></span>LIGHT</button>
+            <button type="button" class="theme-opt" role="radio" data-value="dark"><span class="pv dark"><i></i><i></i><i></i></span>DARK</button>
+            <button type="button" class="theme-opt" role="radio" data-value="system"><span class="pv system"><i></i><i></i><i></i></span>SYSTEM</button>
+          </div>
+        </div>
+        <div class="setting stack">
+          <div><div class="s-name" id="lbl-tint">Background tint</div><div class="s-help">A very faint color wash over the starfield.</div></div>
+          <div class="swatches" role="radiogroup" aria-labelledby="lbl-tint" data-setting="tint">
+            <span class="swatch-label"><button type="button" class="swatch none" role="radio" data-value="none" aria-label="None"></button>None</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="purple" style="--sw:#8478E6" aria-label="Cosmic Purple"></button>Purple</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="orange" style="--sw:#FB6A3C" aria-label="Warm Orange"></button>Orange</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="green" style="--sw:#4ADE80" aria-label="Forest Green"></button>Green</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="blue" style="--sw:#00E5FF" aria-label="Slate Blue"></button>Blue</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="rose" style="--sw:#FF3EB5" aria-label="Rose"></button>Rose</span>
+          </div>
+        </div>
+        <div class="setting stack">
+          <div><div class="s-name" id="lbl-accent">Accent color</div><div class="s-help">Buttons, links and highlights.</div></div>
+          <div class="swatches" role="radiogroup" aria-labelledby="lbl-accent" data-setting="accent">
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="#8478E6" style="--sw:#8478E6" aria-label="Cosmic Purple"></button>Purple</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="#FB6A3C" style="--sw:#FB6A3C" aria-label="Warm Orange"></button>Orange</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="#22C55E" style="--sw:#22C55E" aria-label="Green"></button>Green</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="#06B6D4" style="--sw:#06B6D4" aria-label="Cyan"></button>Cyan</span>
+            <span class="swatch-label"><button type="button" class="swatch" role="radio" data-value="#EC4899" style="--sw:#EC4899" aria-label="Pink"></button>Pink</span>
+            <span class="swatch-label"><span class="swatch custom" role="radio" data-value="custom" aria-label="Custom color" tabindex="0"><input type="color" id="accent-custom" aria-label="Pick a custom accent color" value="#8478E6"></span>Custom</span>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-crt">CRT scanlines</div><div class="s-help">Faint horizontal lines over the background and game screens.</div>
+            <div class="crt-preview on" id="crt-preview" style="margin-top:10px" aria-hidden="true">SCANLINES</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="crt" aria-labelledby="lbl-crt"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-bg">Pixel background animation</div><div class="s-help">Full: drifting sprites. Reduced: half as many, half the speed. Off: a still starfield.</div></div>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-bg" data-setting="bg">
+            <button type="button" role="radio" data-value="full">FULL</button>
+            <button type="button" role="radio" data-value="reduced">REDUCED</button>
+            <button type="button" role="radio" data-value="off">OFF</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-motion">Motion</div><div class="s-help">Auto follows your device's reduce-motion setting. Full forces animations on.</div></div>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-motion" data-setting="motion">
+            <button type="button" role="radio" data-value="auto">AUTO</button>
+            <button type="button" role="radio" data-value="reduced">REDUCED</button>
+            <button type="button" role="radio" data-value="full">FULL</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-font">Font size</div><div class="s-help">Scales all text on the site.</div></div>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-font" data-setting="fontSize">
+            <button type="button" role="radio" data-value="sm">SMALL</button>
+            <button type="button" role="radio" data-value="md">MEDIUM</button>
+            <button type="button" role="radio" data-value="lg">LARGE</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-glow">Chromatic aberration glow</div><div class="s-help">The red/blue split glow on pixel headings. <span class="glow pixel" style="font-size:11px;color:var(--color-text-primary)">LIKE THIS</span></div></div>
+          <label class="toggle"><input type="checkbox" data-setting="glow" aria-labelledby="lbl-glow"></label>
+        </div>
+      </section>
+
+      {# ---------------- Audio ---------------- #}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-audio" aria-labelledby="tab-audio" hidden>
+        <h2>AUDIO</h2>
+        <p class="muted">All sounds are tiny 8-bit synth blips made on the fly. Everything also has a visual cue, so muted play misses nothing.</p>
+        <div class="setting stack">
+          <div><div class="s-name"><label for="vol">Master volume</label> <span class="mono muted" id="vol-out">70</span></div></div>
+          <input class="range" type="range" id="vol" min="0" max="100" step="1" data-setting="volume">
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-muted">Mute everything</div><div class="s-help">Same as pressing M anywhere.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="muted" aria-labelledby="lbl-muted"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-music">Music</div><div class="s-help">Background music during game selection and some games.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="music" aria-labelledby="lbl-music"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-sfx">SFX</div><div class="s-help">In-game sound effects (clicks, dings, game-over tones).</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="sfx" aria-labelledby="lbl-sfx"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-ui">UI sound</div><div class="s-help">Clicks and hovers on menus.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="ui" aria-labelledby="lbl-ui"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Sound test</div><div class="s-help">Plays an 8-bit coin chime at the current volume.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="sound-test">{{ icon('coins') }}PLAY TEST SOUND</button>
+        </div>
+      </section>
+
+      {# ---------------- Gameplay ---------------- #}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-gameplay" aria-labelledby="tab-gameplay" hidden>
+        <h2>GAMEPLAY</h2>
+        <p class="muted">Games already save on this device the instant anything changes.</p>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-autosave">Auto-save frequency</div><div class="s-help">How often your game progress syncs{% if not current_user %} to the cloud once you have an account. Progress is always saved to this device right away{% else %} to the cloud. Progress is always saved to this device right away{% endif %}.</div></div>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-autosave" data-setting="autosave">
+            <button type="button" role="radio" data-value="10">10S</button>
+            <button type="button" role="radio" data-value="30">30S</button>
+            <button type="button" role="radio" data-value="60">60S</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-tut">Show tutorials for new games</div><div class="s-help">The ? button on every game still works when this is off.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="tutorials" aria-labelledby="lbl-tut"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-leave">Confirm before leaving a mid-game</div><div class="s-help">Asks before you navigate away from a game in progress.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="confirmLeave" aria-labelledby="lbl-leave"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-fps">Show FPS counter</div><div class="s-help">For debugging, or for nerds.</div></div>
+          <label class="toggle"><input type="checkbox" data-setting="fps" aria-labelledby="lbl-fps"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-keys">Keyboard controls preference</div><div class="s-help">Which keys the help screens show first in games that accept both.</div></div>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-keys" data-setting="keys">
+            <button type="button" role="radio" data-value="arrows">ARROWS</button>
+            <button type="button" role="radio" data-value="wasd">WASD</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Tutorials already seen</div><div class="s-help">Show every game's tutorial again next time you open it.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="reset-tutorials">{{ icon('refresh') }}RESET TUTORIALS</button>
+        </div>
+      </section>
+
+      {# ---------------- Account ---------------- #}
+      {% if current_user %}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-account" aria-labelledby="tab-account" hidden>
+        <h2>ACCOUNT</h2>
+        <p class="muted">Logged in as <strong>{{ current_user.username }}</strong>.</p>
+        <div class="setting">
+          <div><div class="s-name">Username</div><div class="s-help">{{ current_user.username }} &middot; Can't be changed.</div></div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Email</div><div class="s-help" id="email-line">{% if current_user.email %}{{ current_user.email }}{% else %}None on file.{% endif %} Only used for password recovery.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="change-email">{{ 'CHANGE EMAIL' if current_user.email else 'ADD EMAIL' }}</button>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Password</div><div class="s-help">Changing it signs out your other devices.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="change-password">{{ icon('lock') }}CHANGE PASSWORD</button>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" id="lbl-public">Public profile</div><div class="s-help">Others can see your achievements and stats at <span class="mono">/profile/{{ current_user.username }}</span>. Never your email.</div></div>
+          <label class="toggle"><input type="checkbox" id="profile-public" {% if current_user.profile_public %}checked{% endif %} aria-labelledby="lbl-public"></label>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Avatar</div><div class="s-help">Pick a pixel icon.</div></div>
+          <div class="swatches" id="avatar-pick" role="radiogroup" aria-label="Avatar">
+            {% for a in ['rocket','ghost','joystick','heart','star','crown','sprout','brain','bolt','die','note','swords'] %}
+            <button type="button" class="avatar" role="radio" data-avatar="{{ a }}" aria-label="{{ a }}" aria-checked="{{ 'true' if current_user.avatar == a else 'false' }}" style="width:48px;height:48px{% if current_user.avatar == a %};border-color:var(--color-accent);box-shadow:0 0 0 3px var(--color-accent-glow){% endif %}">{{ icon(a) }}</button>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="setting stack">
+          <div><div class="s-name">Active sessions</div><div class="s-help">Devices where you're logged in.</div>
+            <ul class="session-list" id="session-list"><li class="muted">Loading...</li></ul></div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap">
+            <button class="btn btn-secondary btn-sm" type="button" id="signout-others">SIGN OUT ALL OTHER SESSIONS</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="logout">{{ icon('door') }}LOG OUT</button>
+          </div>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Download my data</div><div class="s-help">Cloud saves, achievements and stats as a JSON file.</div></div>
+          <a class="btn btn-secondary btn-sm" href="/api/profile/me/export" download>{{ icon('download') }}DOWNLOAD</a>
+        </div>
+        <div class="setting">
+          <div><div class="s-name" style="color:var(--color-danger)">Delete account</div><div class="s-help">Permanently deletes your account, cloud saves and achievements. Saves on this device stay.</div></div>
+          <button class="btn btn-danger btn-sm" type="button" id="delete-account">{{ icon('trash') }}DELETE ACCOUNT</button>
+        </div>
+      </section>
+      {% endif %}
+
+      {# ---------------- Data ---------------- #}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden>
+        <h2>DATA</h2>
+        <p class="muted">Everything Game Galaxy stores in this browser.</p>
+        <div class="setting">
+          <div><div class="s-name">Local saves</div><div class="s-help" id="storage-line">Calculating...</div>
+            <div class="storage-meter" aria-hidden="true"><i id="storage-bar" style="width:0"></i></div></div>
+          <button class="btn btn-danger btn-sm" type="button" id="clear-local">{{ icon('trash') }}CLEAR ALL LOCAL SAVES</button>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Export save data</div><div class="s-help">Downloads every save, setting, stat and achievement on this device as one JSON file.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="export-local">{{ icon('download') }}EXPORT</button>
+        </div>
+        <div class="setting">
+          <div><div class="s-name">Import save data</div><div class="s-help">Load a file you exported earlier. You'll choose whether to merge or replace.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="import-btn">{{ icon('upload') }}IMPORT</button><input type="file" id="import-file" accept="application/json,.json" hidden>
+        </div>
+        {% if current_user %}
+        <div class="setting">
+          <div><div class="s-name">Cloud saves</div><div class="s-help" id="cloud-line">Loading...</div></div>
+          <a class="btn btn-secondary btn-sm" href="/profile#cloud">{{ icon('cloud') }}MANAGE</a>
+        </div>
+        {% elif accounts_enabled %}
+        <div class="setting">
+          <div><div class="s-name">Cloud saves</div><div class="s-help">Create a free account to back up your saves and play on other devices.</div></div>
+          <a class="btn btn-primary btn-sm" href="/signup">CREATE ACCOUNT</a>
+        </div>
+        {% endif %}
+      </section>
+
+      {# ---------------- About ---------------- #}
+      <section class="card pad settings-panel" role="tabpanel" id="panel-about" aria-labelledby="tab-about" hidden>
+        <h2>ABOUT</h2>
+        <div class="setting"><div><div class="s-name">Version</div><div class="s-help mono">v1.0.0 &middot; build {{ site_version }}</div></div><a class="btn btn-ghost btn-sm" href="/changelog">CHANGELOG</a></div>
+        <div class="setting"><div><div class="s-name">Made by</div><div class="s-help">Evander S.</div></div></div>
+        <div class="setting"><div><div class="s-name">Keyboard shortcuts</div><div class="s-help">Every shortcut on the site.</div></div><button class="btn btn-secondary btn-sm" type="button" data-action="shortcuts">{{ icon('keyboard') }}SHOW</button></div>
+        <div class="setting"><div><div class="s-name">Legal</div><div class="s-help"><a href="/privacy">Privacy policy</a> &middot; <a href="/terms">Terms of service</a> &middot; <a href="/about">About</a></div></div></div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/settings.js?v={{ site_version }}" defer></script>{% endblock %}

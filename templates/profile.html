@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ current_user.username if current_user else 'Your profile' }} | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container page">
+  {% if not current_user %}
+  <div class="card guest-banner" style="margin-bottom:24px">
+    <div style="display:flex;gap:14px;align-items:center">{{ icon('disk', 'md') }}<span>You're playing as a guest. This profile shows the stats saved on this device.</span></div>
+    {% if accounts_enabled %}
+    <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn btn-primary btn-sm" href="/signup">CREATE ACCOUNT</a><a class="btn btn-secondary btn-sm" href="/login?next=/profile">LOG IN</a></div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <section class="card profile-head" aria-labelledby="prof-name">
+    <span class="avatar">{{ icon(current_user.avatar if current_user else 'joystick') }}</span>
+    <div>
+      <h1 id="prof-name" class="glow">{{ current_user.username if current_user else 'Player 1' }}</h1>
+      <div class="joined" id="joined">{% if current_user %}JOINED {{ current_user.created_at|ts_date }}{% else %}Guest on this device{% endif %}</div>
+      <div class="chips">
+        <span class="chip">{{ icon('clock') }}<span id="h-time">0m</span></span>
+        <span class="chip">{{ icon('trophy', 'trophy') }}<span id="h-ach">0</span></span>
+        <span class="chip">{{ icon('flame', 'flame') }}<span id="h-streak">0-DAY STREAK</span></span>
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <a class="btn btn-secondary btn-sm" href="/settings">{{ icon('gear') }}SETTINGS</a>
+      {% if current_user and current_user.profile_public %}<button class="btn btn-ghost btn-sm" type="button" id="copy-link" data-url="/profile/{{ current_user.username }}">{{ icon('external') }}COPY PUBLIC LINK</button>{% endif %}
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="stats-h" id="stats">
+    <div class="section-head"><h2 class="section-title" id="stats-h">{{ icon('medal') }}LIFETIME STATS</h2></div>
+    <div class="stat-cards" id="stat-cards"></div>
+  </section>
+
+  <section class="section" aria-labelledby="ach-h2">
+    <div class="section-head"><h2 class="section-title" id="ach-h2">{{ icon('trophy') }}ACHIEVEMENTS &mdash; <strong id="ach-total">0 / 0</strong></h2></div>
+    <div id="ach-empty" hidden class="card pad" style="margin-bottom:16px"></div>
+    <details class="panel" open>
+      <summary><span>SITE-WIDE <span class="faint mono" id="site-count"></span></span>{{ icon('chevron-right', 'chev') }}</summary>
+      <div class="panel-body"><ul class="ach-list" id="site-list"></ul></div>
+    </details>
+    <details class="panel" style="margin-top:12px">
+      <summary><span>PER GAME <span class="faint mono" id="game-count"></span></span>{{ icon('chevron-right', 'chev') }}</summary>
+      <div class="panel-body" id="game-groups"></div>
+    </details>
+    <details class="panel" style="margin-top:12px">
+      <summary><span>SECRET <span class="faint mono" id="secret-count"></span></span>{{ icon('chevron-right', 'chev') }}</summary>
+      <div class="panel-body"><ul class="ach-list" id="secret-list"></ul></div>
+    </details>
+  </section>
+
+  <section class="section" aria-labelledby="pergame-h">
+    <details class="panel" open>
+      <summary><span id="pergame-h">PER-GAME STATS</span>{{ icon('chevron-right', 'chev') }}</summary>
+      <div class="panel-body table-scroll" id="per-game"></div>
+    </details>
+  </section>
+
+  <section class="section" aria-labelledby="recent-h">
+    <div class="section-head"><h2 class="section-title" id="recent-h">{{ icon('clock') }}RECENT PLAYS</h2></div>
+    <div class="card pad" id="recent-wrap"><ul class="timeline" id="timeline"></ul></div>
+  </section>
+
+  {% if current_user %}
+  <section class="section" aria-labelledby="cloud-h" id="cloud">
+    <div class="section-head"><h2 class="section-title" id="cloud-h">{{ icon('cloud') }}CLOUD SAVES</h2></div>
+    <div class="card pad"><ul class="timeline" id="cloud-list"><li class="muted">Loading...</li></ul></div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/profile.js?v={{ site_version }}" defer></script>{% endblock %}

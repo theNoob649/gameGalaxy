@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container">
+  <div class="error-page {{ 'e500' if code == 500 }}">
+    {% if code == 404 %}
+      {{ icon('ghost', 'xl') }}
+      <div class="code glow">404</div>
+      <p>Lost in space. There's nothing at this URL.</p>
+      <div class="row"><a class="btn btn-primary btn-lg" href="/">{{ icon('home') }}HOME</a><a class="btn btn-secondary btn-lg" href="/games">ALL GAMES</a></div>
+    {% else %}
+      {{ icon('tv', 'xl') }}
+      <div class="code glow">500</div>
+      <p>Game Galaxy crashed. Our fault. Try again?</p>
+      <div class="row"><button class="btn btn-primary btn-lg" type="button" onclick="location.reload()">{{ icon('refresh') }}RETRY</button><a class="btn btn-secondary btn-lg" href="/">{{ icon('home') }}HOME</a></div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

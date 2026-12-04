@@ -63,32 +63,59 @@ async def play_2048(page):
 
 
 async def play_memory_match(page):
-    # Start a 4×4 game so the grid is on screen, then flip a few cards
-    await page.click("#newGame")
+    # 4x4 board: match three pairs (found by comparing card images), then
+    # leave one more card face-up.
+    await page.evaluate("""() => {
+      const cards = [...document.querySelectorAll('.card')];
+      const src = cards.map((c) => c.querySelector('img').src);
+      const used = new Set();
+      let pairs = 0;
+      for (let i = 0; i < cards.length && pairs < 3; i += 3) {
+        if (used.has(i)) continue;
+        const j = src.findIndex((s, k) => k !== i && s === src[i]);
+        cards[i].click(); cards[j].click();
+        used.add(i); used.add(j); pairs++;
+      }
+      const k = cards.findIndex((_, n) => !used.has(n) && n > 6);
+      if (k >= 0) cards[k].click();
+    }""")
+    await asyncio.sleep(0.8)
+
+
+async def play_word_wheel(page):
+    # Find a few of today's words and leave a half-typed one in the box.
+    words = await page.evaluate("""() => {
+      const tiles = [...document.querySelectorAll('.tile')].map((t) => t.dataset.l);
+      const entry = WHEEL_PUZZLES.find((p) => p[0] === tiles[0] && tiles.slice(1).every((l) => p.slice(1, 7).includes(l)));
+      const ws = entry.split('|')[1].split(' ');
+      const pg = ws.filter((w) => new Set(w).size === 7);
+      return pg.slice(0, 1).concat(ws.filter((w) => w.length >= 5 && !pg.includes(w)).slice(0, 7));
+    }""")
+    for w in words:
+        await page.keyboard.type(w, delay=10)
+        await page.keyboard.press("Enter")
+        await asyncio.sleep(0.15)
+    await asyncio.sleep(1.4)
+    await page.keyboard.type(words[-1][:3], delay=10)
     await asyncio.sleep(0.2)
-    cells = await page.query_selector_all(".mm-card")
-    # flip 4 cards: 2 of which are matched, 2 left "facing"
-    if len(cells) >= 4:
-        await cells[0].click()
-        await asyncio.sleep(0.05)
-        # find the matching one
-        await page.evaluate("""() => {
-          // expose the deck so we can pick a match for card 0
-          const sym = cards[0].sym;
-          for (let i = 1; i < cards.length; i++) {
-            if (cards[i].sym === sym) { window.__match = i; return; }
-          }
-        }""")
-        match_idx = await page.evaluate("window.__match")
-        if match_idx is not None:
-            await cells[match_idx].click()
-            await asyncio.sleep(0.7)
-        await cells[2].click()
-        await asyncio.sleep(0.05)
-        # flip a third unrelated one for the snapshot
-        if len(cells) > 5:
-            await cells[5].click()
-        await asyncio.sleep(0.3)
+
+
+async def play_daily_chain(page):
+    # Solve the two easiest groups, then pick two words of the next one.
+    await page.evaluate("""async () => {
+      const onBoard = new Set([...document.querySelectorAll('.tile')].map((t) => t.dataset.w));
+      const pz = CHAIN_PUZZLES.find((p) => p.every((g) => g.split('|')[1].split(' ').every((w) => onBoard.has(w))));
+      const group = (i) => pz[i].split('|')[1].split(' ');
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (const i of [0, 1]) {
+        for (const w of group(i)) document.querySelector(`.tile[data-w="${w}"]`).click();
+        document.getElementById('btn-submit').click();
+        await wait(700);
+      }
+      for (const w of group(3).slice(0, 2)) document.querySelector(`.tile[data-w="${w}"]`).click();
+      document.querySelector('.dc').style.minHeight = 'auto';
+    }""")
+    await asyncio.sleep(0.5)
 
 
 async def play_tic_tac_toe(page):
@@ -937,7 +964,9 @@ async def play_signal_station(page):
 PLAYBOOKS = {
     "snake":               { "selector": "#cv",            "action": play_snake },
     "twenty-forty-eight":  { "selector": "#board",         "action": play_2048 },
-    "memory-match":        { "selector": "#grid",          "action": play_memory_match },
+    "memory-match":        { "selector": "#board",         "action": play_memory_match },
+    "word-wheel":          { "selector": ".play",          "action": play_word_wheel },
+    "daily-chain":         { "selector": ".dc",            "action": play_daily_chain },
     "tic-tac-toe":         { "selector": "#board",         "action": play_tic_tac_toe },
     "minesweeper":         { "selector": "#board",         "action": play_minesweeper },
     "flap":                { "selector": "#cv",            "action": play_flap },
@@ -988,7 +1017,6 @@ PLAYBOOKS = {
     "bramble-co":          { "selector": "#cv",            "action": play_bramble_co },
     "terrarium":           { "selector": "#cv",            "action": play_terrarium },
     "signal-station":      { "selector": "#cv",            "action": play_signal_station },
-    # chrome-dino is an external embed, no playbook
 }
 
 
@@ -1032,7 +1060,11 @@ async def main():
 
     from playwright.async_api import async_playwright
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        try:
+            browser = await p.chromium.launch()
+        except Exception:
+            # No bundled Chromium downloaded: fall back to the system Edge.
+            browser = await p.chromium.launch(channel="msedge")
         for slug in targets:
             await make_thumbnail(slug, browser)
         await browser.close()

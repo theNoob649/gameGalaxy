@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}{{ game.title }} | Play free on Game Galaxy{% endblock %}
+{% block description %}{{ game.description }}{% endblock %}
+{% block content %}
+<div class="hud" id="hud">
+  <div class="container hud-inner">
+    <div class="hud-left">
+      <a class="icon-btn" href="/" data-shutter aria-label="Back to Hub">{{ icon('arrow-left') }}</a>
+      <h1 class="hud-title">{{ game.title }}</h1>
+    </div>
+    <div class="hud-center" id="hud-center" aria-live="polite">
+      {% for label, path in game.hud %}<span>{{ label }}: <span class="v" data-hud="{{ path }}">-</span></span>{% endfor %}
+    </div>
+    <div class="hud-right">
+      <button class="icon-btn" type="button" id="btn-mute" aria-label="Mute" aria-pressed="false">{{ icon('speaker') }}</button>
+      <button class="icon-btn" type="button" id="btn-fs" aria-label="Fullscreen (F)">{{ icon('fullscreen') }}</button>
+      <button class="icon-btn" type="button" id="btn-help" aria-label="How to play (?)">{{ icon('question') }}</button>
+      <div class="hud-menu">
+        <button class="icon-btn" type="button" id="btn-opts" aria-label="Game options" aria-haspopup="true" aria-expanded="false">{{ icon('gear') }}</button>
+        <div class="dropdown" id="opts-menu" hidden role="menu">
+          <div class="dd-note">Difficulty and modes live inside each game's own menu.</div>
+          <button type="button" role="menuitem" data-opt="restart">{{ icon('refresh') }}Restart game</button>
+          <button type="button" role="menuitem" data-opt="crt">{{ icon('tv') }}Toggle CRT effect</button>
+          <button type="button" role="menuitem" data-opt="fps">{{ icon('bolt') }}Toggle FPS counter</button>
+          {% if game.tracked %}<button type="button" role="menuitem" data-opt="reset">{{ icon('trash') }}Reset this game's save</button>{% endif %}
+        </div>
+      </div>
+      <button class="icon-btn" type="button" id="btn-pause" aria-label="Pause (Esc)">{{ icon('pause') }}</button>
+    </div>
+  </div>
+</div>
+
+<div class="container stage">
+  {% if game.landscape %}<p class="rotate-hint" id="rotate-hint">{{ icon('refresh') }}Rotate your device for a better experience.</p>{% endif %}
+  <div class="cabinet" id="cabinet">
+    <div class="screen" id="screen">
+      <iframe id="game-frame" title="{{ game.title }}" allow="fullscreen; autoplay; gamepad" {% if game.external_url %}referrerpolicy="no-referrer"{% endif %}></iframe>
+      <div class="crt" aria-hidden="true"></div>
+      <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+      <div class="fps" id="fps" hidden>-- FPS</div>
+
+      <div class="screen-overlay solid" id="loading" role="status">
+        <div class="inner">
+          <div class="insert-coin blink">INSERT COIN</div>
+          <div class="load-bar" id="load-bar">LOADING <span class="fill">&#9608;&#9608;</span><span>&#9617;&#9617;&#9617;&#9617;&#9617;&#9617;</span> 25%</div>
+          <div class="load-sub" id="load-sub" hidden>Still loading...</div>
+          <div class="pause-buttons" id="load-fail" hidden>
+            <p class="load-sub">Something went wrong.</p>
+            <button class="btn btn-primary" type="button" id="load-retry">{{ icon('refresh') }}RETRY</button>
+            <a class="btn btn-secondary" href="/" data-shutter>BACK TO HUB</a>
+          </div>
+        </div>
+      </div>
+
+      {% if not game.playable %}
+      <div class="screen-overlay solid" id="construction">
+        <div class="inner">
+          {{ icon('warning', 'xl') }}
+          <div class="pause-title">BEING FIXED</div>
+          <p class="load-sub">{{ game.blurb }}</p>
+          <a class="btn btn-primary" href="/games">PICK ANOTHER GAME</a>
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="screen-overlay" id="pause" hidden role="dialog" aria-modal="true" aria-labelledby="pause-h">
+        <div class="inner">
+          <div class="pause-title glow" id="pause-h">PAUSED</div>
+          <div class="pause-buttons">
+            <button class="btn btn-primary btn-lg" type="button" id="p-resume">{{ icon('play') }}RESUME</button>
+            <button class="btn btn-secondary" type="button" id="p-restart">{{ icon('refresh') }}RESTART</button>
+            <a class="btn btn-secondary" href="/settings" id="p-settings">{{ icon('gear') }}SETTINGS</a>
+            <a class="btn btn-ghost" href="/" data-shutter>{{ icon('home') }}BACK TO HUB</a>
+          </div>
+          <p class="load-sub">Esc toggles pause &middot; Enter resumes</p>
+        </div>
+      </div>
+
+      <div class="screen-overlay" id="tutorial" hidden role="dialog" aria-modal="true" aria-labelledby="tut-step">
+        <div class="tutorial-card">
+          <div class="step" id="tut-step"></div>
+          <p id="tut-body"></p>
+          <div class="dots" id="tut-dots" aria-hidden="true"></div>
+          <div class="row">
+            <button class="btn btn-ghost" type="button" id="tut-skip">SKIP</button>
+            <button class="btn btn-primary" type="button" id="tut-next">NEXT</button>
+          </div>
+        </div>
+      </div>
+
+      {% if game.external_url %}
+      <div class="external-note">
+        <span>Hosted by {{ game.external_url.split('/')[2] }}. Achievements and saves aren't tracked for this one.</span>
+        <a href="{{ game.external_url }}" target="_blank" rel="noopener noreferrer">Open in new tab {{ icon('external') }}</a>
+      </div>
+      {% endif %}
+    </div>
+    <button class="icon-btn fs-exit" type="button" id="fs-exit" aria-label="Exit fullscreen">{{ icon('x') }}</button>
+  </div>
+</div>
+
+<div class="container">
+  <div class="below" id="about">
+    <section class="card pad info-card" aria-labelledby="info-h">
+      <h2 id="info-h" class="glow">{{ game.title }}</h2>
+      <div class="meta">
+        <span class="badge accent">{{ category.chip }}</span>
+        <span class="badge">{{ 'EASY' if game.difficulty == 1 else 'MEDIUM' if game.difficulty == 2 else 'HARD' }}</span>
+        <span class="badge">{{ game.players }} PLAYER{{ 'S' if game.players != '1' }}</span>
+        {% if game.daily %}<span class="badge warm">DAILY</span>{% endif %}
+      </div>
+      <p class="desc">{{ game.description }}</p>
+      <h3 class="section-title" style="margin-top:20px">{{ icon('keyboard') }}CONTROLS</h3>
+      {{ m.controls(game) }}
+      <div class="game-stats" id="game-stats"></div>
+      <div style="margin-top:20px;display:flex;gap:12px;flex-wrap:wrap">
+        <button class="btn btn-primary" type="button" id="again-btn" hidden>{{ icon('refresh') }}PLAY AGAIN</button>
+        <button class="btn btn-secondary btn-sm" type="button" id="help-btn-2">{{ icon('book') }}HOW TO PLAY</button>
+      </div>
+    </section>
+
+    <aside class="card pad" aria-labelledby="ach-h">
+      {% if game.tracked %}
+      <div class="ach-head">
+        <h3 id="ach-h">YOUR ACHIEVEMENTS &mdash; <span id="ach-count">0 / {{ game.achievements|length }}</span></h3>
+      </div>
+      <ul class="ach-list" id="ach-list"></ul>
+      <p style="margin:16px 0 0"><a href="/profile#stats">View all stats {{ icon('arrow-right') }}</a></p>
+      {% else %}
+      <div class="ach-head"><h3 id="ach-h">ACHIEVEMENTS</h3></div>
+      <p class="muted">{% if game.external_url %}This game runs on another site, so there are no achievements for it here.{% else %}Achievements unlock once this game is fixed.{% endif %}</p>
+      {% endif %}
+    </aside>
+  </div>
+
+  <section class="section" aria-labelledby="sim-h">
+    <div class="section-head"><h2 class="section-title" id="sim-h">{{ icon('sparkle') }}YOU MIGHT ALSO LIKE</h2></div>
+    <div class="games-grid">
+      {% for s in similar %}{{ m.game_card(s) }}{% endfor %}
+    </div>
+  </section>
+</div>
+
+<script id="game-data" type="application/json">{{ {
+  "slug": game.slug, "dir": game.dir, "title": game.title, "src": game.src,
+  "external": game.external_url is not none, "playable": game.playable, "tracked": game.tracked,
+  "tutorial": game.tutorial, "ownTutorial": game.own_tutorial, "hud": game.hud,
+  "landscape": game.landscape, "wins": game.wins, "color": game.color, "thumb": game.thumb
+}|tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="/static/js/play.js?v={{ site_version }}" defer></script>{% endblock %}

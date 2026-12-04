@@ -1,0 +1,23 @@
+{% extends "_auth_base.html" %}
+{% block title %}Set new password | Game Galaxy{% endblock %}
+{% block card %}
+<h1 class="glow">SET NEW PASSWORD</h1>
+<div id="reset-checking" class="sub">Checking your link...</div>
+<div class="form-alert" id="reset-bad" hidden role="alert">{{ icon('warning') }}<span>This link has expired or was already used. <a href="/forgot-password">Request a new one</a>.</span></div>
+<form id="reset-form" novalidate hidden data-token="{{ token }}">
+  <div class="form-alert" id="form-alert" hidden role="alert">{{ icon('warning') }}<span></span></div>
+  <div class="field">
+    <label class="label" for="password">New password</label>
+    <div class="input-wrap">
+      <input class="input" id="password" type="password" autocomplete="new-password" required minlength="8" autofocus>
+      <button class="icon-btn" type="button" data-reveal="password" aria-label="Show password" aria-pressed="false">{{ icon('eye') }}</button>
+    </div>
+    <div class="strength" id="strength" data-level="0" aria-live="polite"><i></i><i></i><i></i><span id="strength-label">8+ characters, a letter and a number</span></div>
+  </div>
+  <div class="field">
+    <label class="label" for="password2">Confirm password</label>
+    <input class="input" id="password2" type="password" autocomplete="new-password" required minlength="8">
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">SET PASSWORD</button>
+</form>
+{% endblock %}

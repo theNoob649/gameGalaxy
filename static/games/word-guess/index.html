@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Word Guess</title>
+<title>Daily Word</title>
 <link rel="stylesheet" href="../_shared/game.css">
 <style>
   .wg-modes { display: flex; gap: 6px; }
@@ -76,14 +76,20 @@ const LEN = 5;
 const DAILY_ROWS = 6;        // daily and infinite both cap at 6 guesses
 const INFINITE_ROWS = 6;
 
+// The daily word resets at local midnight (same word for everyone on the same date).
 function dayKey() {
   const d = new Date();
-  return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0")
-       + "-" + String(d.getUTCDate()).padStart(2, "0");
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+       + "-" + String(d.getDate()).padStart(2, "0");
 }
 function dayIndex() {
-  const epoch = Date.UTC(2024, 0, 1);
-  return Math.floor((Date.now() - epoch) / 86400000);
+  const d = new Date();
+  return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(2024, 0, 1)) / 86400000);
+}
+function solvedAchievements(s) {
+  if (!window.GG || !GG.unlock) return;
+  if (s.guesses.length === 1) GG.unlock("lucky");
+  if (!s.guesses.some((g) => score(g, s.answer).includes("near"))) GG.unlock("no-yellows");
 }
 function dailyAnswer() {
   return ANSWERS[((dayIndex() % ANSWERS.length) + ANSWERS.length) % ANSWERS.length];
@@ -284,6 +290,7 @@ function submit(guess) {
         ? (s.streak || 0) + (s.lastWonDay === s.day ? 0 : 1)
         : 1;
       s.lastWonDay = s.day;
+      solvedAchievements(s);
       msgEl.textContent = `Got it in ${s.guesses.length}.`;
       if (window.GG && GG.youWin) GG.youWin("You Win!", `Got "${s.answer.toUpperCase()}" in ${s.guesses.length}/${DAILY_ROWS}. Streak: ${s.streak}.`);
     } else if (s.guesses.length >= DAILY_ROWS) {
@@ -294,6 +301,7 @@ function submit(guess) {
   } else if (state.mode === "infinite") {
     if (correct) {
       s.played++; s.won++; s.streak = (s.streak || 0) + 1;
+      solvedAchievements(s);
       msgEl.textContent = `Got it in ${s.guesses.length}. New word.`;
       // Start a fresh word right away
       s.answer = randomAnswer();
@@ -308,6 +316,7 @@ function submit(guess) {
   } else { // unlimited: cannot fail
     if (correct) {
       s.done = true; s.played++; s.won++;
+      solvedAchievements(s);
       msgEl.textContent = `Solved in ${s.guesses.length} guesses.`;
       newGameBtn.style.display = "";
       if (window.GG && GG.youWin) GG.youWin("You Win!", `Got "${s.answer.toUpperCase()}" in ${s.guesses.length} guesses.`);

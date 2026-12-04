@@ -1,0 +1,33 @@
+{% extends "_auth_base.html" %}
+{% block title %}Create account | Game Galaxy{% endblock %}
+{% block card %}
+<h1 class="glow">CREATE ACCOUNT</h1>
+<form id="signup-form" novalidate>
+  <div class="form-alert" id="form-alert" hidden role="alert">{{ icon('warning') }}<span></span></div>
+  <div class="field">
+    <label class="label" for="username">Username</label>
+    <input class="input" id="username" name="username" autocomplete="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_\-]{3,20}" autofocus autocapitalize="off" spellcheck="false" aria-describedby="username-status">
+    <div id="username-status" class="help">3-20 letters, numbers, _ or -. Shown on your public profile. Can't be changed later.</div>
+  </div>
+  <div class="field">
+    <label class="label" for="password">Password</label>
+    <div class="input-wrap">
+      <input class="input" id="password" name="password" type="password" autocomplete="new-password" required minlength="8" aria-describedby="pw-help">
+      <button class="icon-btn" type="button" data-reveal="password" aria-label="Show password" aria-pressed="false">{{ icon('eye') }}</button>
+    </div>
+    <div class="strength" id="strength" data-level="0" aria-live="polite"><i></i><i></i><i></i><span id="strength-label">8+ characters, a letter and a number</span></div>
+  </div>
+  <div class="field">
+    <label class="label" for="email">Email <span class="faint">(optional)</span></label>
+    <input class="input" id="email" name="email" type="email" autocomplete="email" placeholder="optional@example.com">
+    <div class="help warn">{{ icon('warning') }}<span>Without an email, you can't recover a lost password.</span></div>
+  </div>
+  <div class="field">
+    <label class="checkbox"><input type="checkbox" id="agree" required><span>I agree to the <a href="/terms" target="_blank">Terms</a> and <a href="/privacy" target="_blank">Privacy Policy</a>.</span></label>
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">CREATE ACCOUNT</button>
+</form>
+<div class="auth-links">
+  <a href="/login">Already have an account? Log in {{ icon('arrow-right') }}</a>
+</div>
+{% endblock %}

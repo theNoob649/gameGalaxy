@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}All Games | Game Galaxy{% endblock %}
+{% block content %}
+<div class="container page">
+  <h1 class="page-title glow">ALL GAMES</h1>
+  <p class="page-sub">{{ game_count }} games &middot; {{ categories|length }} categories</p>
+
+  <div class="filter-bar" id="filter-bar">
+    <div class="cat-chips" role="group" aria-label="Category">
+      <button class="cat-chip" type="button" data-cat="all" aria-pressed="true">ALL</button>
+      {% for c in categories %}
+      <button class="cat-chip" type="button" data-cat="{{ c.key }}" aria-pressed="false">{{ icon(c.icon) }}{{ c.chip }}</button>
+      {% endfor %}
+    </div>
+    <div class="filter-tools">
+      <button class="btn btn-secondary btn-sm filter-sheet-btn" type="button" id="sheet-btn" aria-expanded="false">{{ icon('sort') }}FILTER &middot; SORT</button>
+      <label class="sort-wrap" style="display:flex;align-items:center;gap:8px">
+        <span class="sr-only">Sort</span>
+        <select class="select" id="sort" style="width:auto;height:40px">
+          <option value="rec">Default</option>
+          <option value="az">A&ndash;Z</option>
+          <option value="new">Newest</option>
+          <option value="played">Most played</option>
+          <option value="hard">Hardest</option>
+        </select>
+      </label>
+      <div class="input-wrap search">
+        {{ icon('search', 'lead') }}
+        <input class="input has-lead" type="search" id="search" placeholder="Search {{ game_count }} games..." aria-label="Search games" autocomplete="off" style="height:40px">
+      </div>
+      <div class="view-toggle" role="group" aria-label="View">
+        <button class="icon-btn" type="button" data-view="grid" aria-pressed="true" aria-label="Grid view">{{ icon('grid') }}</button>
+        <button class="icon-btn" type="button" data-view="list" aria-pressed="false" aria-label="List view">{{ icon('list') }}</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="games-grid" id="games-grid">
+    {% for g in ordered %}{{ m.game_card(g) }}{% endfor %}
+  </div>
+
+  <div class="empty-state" id="empty" hidden>
+    {{ icon('ghost') }}
+    <h3 id="empty-title">No games match.</h3>
+    <p class="muted" id="empty-sub">Try a different search?</p>
+    <div class="suggest-row" id="suggest"></div>
+  </div>
+  <div class="lost-marker" id="lost-marker" aria-hidden="true"></div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/js/games.js?v={{ site_version }}" defer></script>{% endblock %}

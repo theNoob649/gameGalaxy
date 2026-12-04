@@ -1,0 +1,15 @@
+{% extends "_auth_base.html" %}
+{% block title %}Recover account | Game Galaxy{% endblock %}
+{% block card %}
+<h1 class="glow">RECOVER ACCOUNT</h1>
+<p class="sub">Only works if you added an email when you signed up.</p>
+<form id="forgot-form" novalidate>
+  <div class="form-alert" id="form-alert" hidden role="alert">{{ icon('warning') }}<span></span></div>
+  <div class="field">
+    <label class="label" for="username">Username</label>
+    <input class="input" id="username" name="username" autocomplete="username" required autofocus autocapitalize="off" spellcheck="false">
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">SEND RECOVERY LINK</button>
+</form>
+<div class="auth-links"><a href="/login">Back to log in</a></div>
+{% endblock %}

@@ -63,7 +63,21 @@
 <script>
 const SLUG = "rock-paper-scissors";
 const TARGET = 3;
-const ICONS = { rock: "🪨", paper: "📄", scissors: "✂️" };
+// Pixel-art hands (12x12), drawn as crisp SVG.
+function pixelSvg(rows, pal, px) {
+  let r = "";
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) { const c = pal[row[x]]; if (c) r += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/>`; } });
+  return `<svg viewBox="0 0 ${rows[0].length} ${rows.length}" width="${px}" height="${px}" shape-rendering="crispEdges" aria-hidden="true">${r}</svg>`;
+}
+const ICON_ART = {
+  rock: [["............", "............", "....####....", "..###w####..", ".###ww#####.", ".##w#######%", "##########%%", "#########%%%", ".######%%%%.", "..%%%%%%%%..", "............", "............"],
+         { "#": "#94A3B8", "%": "#64748B", w: "#E2E8F0" }],
+  paper: [["..######%...", "..######%%..", "..########..", "..#mmmmmm#..", "..########..", "..#mmmmmm#..", "..########..", "..#mmmm###..", "..########..", "..#mmmmmm#..", "..########..", "............"],
+          { "#": "#F1F5F9", "%": "#94A3B8", m: "#64748B" }],
+  scissors: [["............", ".s........s.", "..s......s..", "...s....s...", "....s..s....", ".....kk.....", "....#..#....", "...#....#...", ".###....###.", "#...#..#...#", "#...#..#...#", ".###....###."],
+             { s: "#CBD5E1", k: "#475569", "#": "#FF3131" }],
+};
+const ICONS = Object.fromEntries(Object.entries(ICON_ART).map(([k, [rows, pal]]) => [k, pixelSvg(rows, pal, 56)]));
 
 let saved = GG.load(SLUG, { matchesPlayed: 0, p1Wins: 0, p2Wins: 0, ties: 0 }) || {};
 saved = Object.assign({ matchesPlayed: 0, p1Wins: 0, p2Wins: 0, ties: 0 }, saved);
@@ -89,8 +103,8 @@ function reset(newMatch) {
 }
 
 function reveal() {
-  pick1.textContent = ICONS[p1Pick];
-  pick2.textContent = ICONS[p2Pick];
+  pick1.innerHTML = ICONS[p1Pick]; pick1.setAttribute("aria-label", p1Pick);
+  pick2.innerHTML = ICONS[p2Pick]; pick2.setAttribute("aria-label", p2Pick);
   let winner = 0;
   if (p1Pick === p2Pick) winner = 0;
   else if (
