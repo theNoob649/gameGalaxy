@@ -3,14 +3,13 @@
 {% block content %}
 <div class="container page">
   <h1 class="page-title glow">SETTINGS</h1>
-  <p class="page-sub">{% if current_user %}Saved to your account and this device.{% else %}Saved on this device.{% endif %}</p>
+  <p class="page-sub">Saved in this browser.</p>
 
   <div class="settings-layout">
     <div class="settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
       <button role="tab" id="tab-appearance" aria-controls="panel-appearance" aria-selected="true">{{ icon('palette') }}APPEARANCE</button>
       <button role="tab" id="tab-audio" aria-controls="panel-audio" aria-selected="false" tabindex="-1">{{ icon('speaker') }}AUDIO</button>
       <button role="tab" id="tab-gameplay" aria-controls="panel-gameplay" aria-selected="false" tabindex="-1">{{ icon('gamepad') }}GAMEPLAY</button>
-      {% if current_user %}<button role="tab" id="tab-account" aria-controls="panel-account" aria-selected="false" tabindex="-1">{{ icon('user') }}ACCOUNT</button>{% endif %}
       <button role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" tabindex="-1">{{ icon('disk') }}DATA</button>
       <button role="tab" id="tab-about" aria-controls="panel-about" aria-selected="false" tabindex="-1">{{ icon('info') }}ABOUT</button>
     </div>
@@ -118,15 +117,7 @@
       {# ---------------- Gameplay ---------------- #}
       <section class="card pad settings-panel" role="tabpanel" id="panel-gameplay" aria-labelledby="tab-gameplay" hidden>
         <h2>GAMEPLAY</h2>
-        <p class="muted">Games already save on this device the instant anything changes.</p>
-        <div class="setting">
-          <div><div class="s-name" id="lbl-autosave">Auto-save frequency</div><div class="s-help">How often your game progress syncs{% if not current_user %} to the cloud once you have an account. Progress is always saved to this device right away{% else %} to the cloud. Progress is always saved to this device right away{% endif %}.</div></div>
-          <div class="seg" role="radiogroup" aria-labelledby="lbl-autosave" data-setting="autosave">
-            <button type="button" role="radio" data-value="10">10S</button>
-            <button type="button" role="radio" data-value="30">30S</button>
-            <button type="button" role="radio" data-value="60">60S</button>
-          </div>
-        </div>
+        <p class="muted">Games save in this browser the instant anything changes.</p>
         <div class="setting">
           <div><div class="s-name" id="lbl-tut">Show tutorials for new games</div><div class="s-help">The ? button on every game still works when this is off.</div></div>
           <label class="toggle"><input type="checkbox" data-setting="tutorials" aria-labelledby="lbl-tut"></label>
@@ -152,53 +143,6 @@
         </div>
       </section>
 
-      {# ---------------- Account ---------------- #}
-      {% if current_user %}
-      <section class="card pad settings-panel" role="tabpanel" id="panel-account" aria-labelledby="tab-account" hidden>
-        <h2>ACCOUNT</h2>
-        <p class="muted">Logged in as <strong>{{ current_user.username }}</strong>.</p>
-        <div class="setting">
-          <div><div class="s-name">Username</div><div class="s-help">{{ current_user.username }} &middot; Can't be changed.</div></div>
-        </div>
-        <div class="setting">
-          <div><div class="s-name">Email</div><div class="s-help" id="email-line">{% if current_user.email %}{{ current_user.email }}{% else %}None on file.{% endif %} Only used for password recovery.</div></div>
-          <button class="btn btn-secondary btn-sm" type="button" id="change-email">{{ 'CHANGE EMAIL' if current_user.email else 'ADD EMAIL' }}</button>
-        </div>
-        <div class="setting">
-          <div><div class="s-name">Password</div><div class="s-help">Changing it signs out your other devices.</div></div>
-          <button class="btn btn-secondary btn-sm" type="button" id="change-password">{{ icon('lock') }}CHANGE PASSWORD</button>
-        </div>
-        <div class="setting">
-          <div><div class="s-name" id="lbl-public">Public profile</div><div class="s-help">Others can see your achievements and stats at <span class="mono">/profile/{{ current_user.username }}</span>. Never your email.</div></div>
-          <label class="toggle"><input type="checkbox" id="profile-public" {% if current_user.profile_public %}checked{% endif %} aria-labelledby="lbl-public"></label>
-        </div>
-        <div class="setting">
-          <div><div class="s-name">Avatar</div><div class="s-help">Pick a pixel icon.</div></div>
-          <div class="swatches" id="avatar-pick" role="radiogroup" aria-label="Avatar">
-            {% for a in ['rocket','ghost','joystick','heart','star','crown','sprout','brain','bolt','die','note','swords'] %}
-            <button type="button" class="avatar" role="radio" data-avatar="{{ a }}" aria-label="{{ a }}" aria-checked="{{ 'true' if current_user.avatar == a else 'false' }}" style="width:48px;height:48px{% if current_user.avatar == a %};border-color:var(--color-accent);box-shadow:0 0 0 3px var(--color-accent-glow){% endif %}">{{ icon(a) }}</button>
-            {% endfor %}
-          </div>
-        </div>
-        <div class="setting stack">
-          <div><div class="s-name">Active sessions</div><div class="s-help">Devices where you're logged in.</div>
-            <ul class="session-list" id="session-list"><li class="muted">Loading...</li></ul></div>
-          <div style="display:flex;gap:12px;flex-wrap:wrap">
-            <button class="btn btn-secondary btn-sm" type="button" id="signout-others">SIGN OUT ALL OTHER SESSIONS</button>
-            <button class="btn btn-ghost btn-sm" type="button" id="logout">{{ icon('door') }}LOG OUT</button>
-          </div>
-        </div>
-        <div class="setting">
-          <div><div class="s-name">Download my data</div><div class="s-help">Cloud saves, achievements and stats as a JSON file.</div></div>
-          <a class="btn btn-secondary btn-sm" href="/api/profile/me/export" download>{{ icon('download') }}DOWNLOAD</a>
-        </div>
-        <div class="setting">
-          <div><div class="s-name" style="color:var(--color-danger)">Delete account</div><div class="s-help">Permanently deletes your account, cloud saves and achievements. Saves on this device stay.</div></div>
-          <button class="btn btn-danger btn-sm" type="button" id="delete-account">{{ icon('trash') }}DELETE ACCOUNT</button>
-        </div>
-      </section>
-      {% endif %}
-
       {# ---------------- Data ---------------- #}
       <section class="card pad settings-panel" role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden>
         <h2>DATA</h2>
@@ -216,17 +160,13 @@
           <div><div class="s-name">Import save data</div><div class="s-help">Load a file you exported earlier. You'll choose whether to merge or replace.</div></div>
           <button class="btn btn-secondary btn-sm" type="button" id="import-btn">{{ icon('upload') }}IMPORT</button><input type="file" id="import-file" accept="application/json,.json" hidden>
         </div>
-        {% if current_user %}
         <div class="setting">
-          <div><div class="s-name">Cloud saves</div><div class="s-help" id="cloud-line">Loading...</div></div>
-          <a class="btn btn-secondary btn-sm" href="/profile#cloud">{{ icon('cloud') }}MANAGE</a>
+          <div><div class="s-name">Player name</div><div class="s-help"><span data-player-name="Not set yet"></span> &middot; Shown on your profile and in multiplayer games.</div></div>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="edit-player">{{ icon('user') }}CHANGE</button>
         </div>
-        {% elif accounts_enabled %}
         <div class="setting">
-          <div><div class="s-name">Cloud saves</div><div class="s-help">Create a free account to back up your saves and play on other devices.</div></div>
-          <a class="btn btn-primary btn-sm" href="/signup">CREATE ACCOUNT</a>
+          <div><div class="s-name">Moving to another device?</div><div class="s-help">There are no accounts, so export here and import the file on the other device.</div></div>
         </div>
-        {% endif %}
       </section>
 
       {# ---------------- About ---------------- #}

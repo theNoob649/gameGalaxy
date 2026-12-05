@@ -13,7 +13,7 @@
   function chips() {
     const total = G.totalSeconds();
     const played = Object.keys(stats.games).length;
-    const show = G.LOGGED_IN || played > 0;
+    const show = played > 0;
     const set = (k, v) => { const c = document.querySelector(`[data-chip="${k}"]`); if (c) { c.hidden = !show; c.querySelector("[data-v]").textContent = v; } };
     set("time", G.fmtDuration(total));
     set("ach", `${G.ach.count()} / ${G.ach.total}`);
@@ -135,7 +135,6 @@
     });
   }
   G.store.set("gg:hub:lastCount", G.GAMES.length);
-  if (G.LOGGED_IN) G.api("POST", "/api/hub-view", {}, { quiet: true });
 
   // ---- H: achievement ticker ("you're close") ----
   function ticker() {

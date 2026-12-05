@@ -1,5 +1,6 @@
 /* Game Galaxy core: settings, theme, sound, toasts, modals, stats, streaks,
-   achievements, cloud sync, shortcuts and small site-wide behaviors.
+   achievements, player name, shortcuts and small site-wide behaviors.
+   Everything is stored in this browser (localStorage); there are no accounts.
    Exposes window.Galaxy. Loaded (deferred) on every page after /gg-data.js. */
 (function () {
   "use strict";
@@ -9,7 +10,6 @@
   const SPRITE = window.GG_SPRITE || "";
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
-  const LOGGED_IN = !!PAGE.user;
   const REDUCED = () => document.documentElement.dataset.motion === "reduced";
 
   // ------------------------------------------------------------------
@@ -89,44 +89,6 @@
   }
 
   // ------------------------------------------------------------------
-  // API (CSRF double-submit, retry with backoff on network errors)
-  // ------------------------------------------------------------------
-  function csrf() {
-    const m = document.cookie.match(/(?:^|; )gg_csrf=([^;]+)/);
-    return m ? decodeURIComponent(m[1]) : PAGE.csrf || "";
-  }
-  let netToastShown = false;
-  async function api(method, path, body, opts) {
-    opts = opts || {};
-    const retries = opts.retries == null ? (method === "GET" ? 2 : 0) : opts.retries;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const res = await fetch(path, {
-          method,
-          credentials: "same-origin",
-          keepalive: !!opts.keepalive,
-          headers: Object.assign({ "X-CSRF-Token": csrf() }, body !== undefined ? { "Content-Type": "application/json" } : {}),
-          body: body !== undefined ? JSON.stringify(body) : undefined,
-        });
-        let data = null;
-        try { data = await res.json(); } catch (e) { data = { ok: false, error: "Unexpected response." }; }
-        data.status = res.status;
-        return data;
-      } catch (e) {
-        if (attempt >= retries) {
-          if (!opts.quiet) toast({ type: "danger", title: "OFFLINE", msg: "Can't reach the server. Your progress is still saved on this device.", icon: "cloud" });
-          return { ok: false, status: 0, error: "Can't reach the server." };
-        }
-        if (!netToastShown && !opts.quiet) {
-          netToastShown = true;
-          toast({ type: "danger", title: "CONNECTION", msg: "Can't reach the server. Trying again...", icon: "cloud", timeout: 4000 });
-        }
-        await new Promise((r) => setTimeout(r, 500 * Math.pow(2, attempt)));
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------
   // Settings
   // ------------------------------------------------------------------
   const DEFAULTS = {
@@ -184,10 +146,6 @@
     audio.applyVolume();
     document.dispatchEvent(new CustomEvent("gg:settings", { detail: settings }));
   }
-  const pushSettings = debounce(() => {
-    if (!LOGGED_IN) return;
-    api("PATCH", "/api/settings", { settings }, { quiet: true });
-  }, 1200);
 
   // Purist: theme moved away from System, then back again.
   function trackPurist(prev, next) {
@@ -204,7 +162,6 @@
     store.set("gg:settings:v1", settings);
     if (key === "theme") trackPurist(prev, value);
     applySettings();
-    pushSettings();
   }
   if (window.matchMedia) {
     const mq = matchMedia("(prefers-color-scheme: light)");
@@ -466,12 +423,7 @@
   function blankStats() { return { v: 1, games: {}, days: [], sessions: 0, longestSession: 0, longestStreak: 0, log: [] }; }
   let stats = Object.assign(blankStats(), store.get(STATS_KEY, {}));
 
-  function saveStats() { store.set(STATS_KEY, stats); pushStats(); }
-  const pushStats = debounce(() => {
-    if (!LOGGED_IN) return;
-    const copy = Object.assign({}, stats); delete copy.log;
-    api("PUT", "/api/stats", { stats: copy }, { quiet: true });
-  }, 8000);
+  function saveStats() { store.set(STATS_KEY, stats); }
 
   function currentStreak() {
     const set = new Set(stats.days);
@@ -533,16 +485,6 @@
     if (!session || session.ended) return;
     session.ended = true;
     saveStats();
-    if (LOGGED_IN && session.seconds >= 3) {
-      api("POST", "/api/plays", {
-        gameSlug: session.slug, startedAt: session.start, endedAt: session.start + session.seconds * 1000,
-        outcome: session.outcome, finalScore: session.score,
-      }, { keepalive, quiet: true, retries: 0 });
-    }
-    if (keepalive && LOGGED_IN) {
-      const copy = Object.assign({}, stats); delete copy.log;
-      api("PUT", "/api/stats", { stats: copy }, { keepalive: true, quiet: true, retries: 0 });
-    }
   }
 
   // ------------------------------------------------------------------
@@ -550,9 +492,8 @@
   // ------------------------------------------------------------------
   const ach = (function () {
     let unlocked = store.get("gg:ach:v1", {}) || {};
-    const pending = new Set(store.get("gg:ach:pending", []));
 
-    function persist() { store.set("gg:ach:v1", unlocked); store.set("gg:ach:pending", Array.from(pending)); }
+    function persist() { store.set("gg:ach:v1", unlocked); }
     function has(id) { return !!unlocked[id]; }
 
     function maxDeep(v) {
@@ -671,13 +612,11 @@
       const def = DEF_BY_ID[id];
       if (!def || unlocked[id]) return false;
       unlocked[id] = opts.at || Date.now();
-      pending.add(id);
       persist();
       if (!opts.silent) {
         queue.push(def);
         setTimeout(pump, showing ? 0 : 500);
       }
-      syncSoon();
       if (!opts.noMeta) setTimeout(() => checkSite({}), 50);
       document.dispatchEvent(new CustomEvent("gg:unlocked", { detail: { id, def } }));
       return true;
@@ -716,145 +655,92 @@
       return unlock(id);
     }
 
-    const syncSoon = debounce(sync, 1500);
-    async function sync() {
-      if (!LOGGED_IN || !pending.size) return;
-      const payload = {};
-      pending.forEach((id) => { if (unlocked[id]) payload[id] = unlocked[id]; });
-      const r = await api("POST", "/api/achievements/unlock", { unlocked: payload }, { quiet: true });
-      if (r.ok) { Object.keys(payload).forEach((id) => pending.delete(id)); persist(); }
-    }
-    function mergeServer(serverMap) {
-      if (!serverMap) return;
-      let changed = false;
-      Object.keys(serverMap).forEach((id) => {
-        if (!DEF_BY_ID[id]) return;
-        if (!unlocked[id] || serverMap[id] < unlocked[id]) { unlocked[id] = serverMap[id]; changed = true; }
-        pending.delete(id);
-      });
-      Object.keys(unlocked).forEach((id) => { if (!serverMap[id]) pending.add(id); });
-      if (changed) persist();
-    }
     function count() { return Object.keys(unlocked).filter((k) => DEF_BY_ID[k]).length; }
     function forGame(slug) { return DEFS_BY_GAME[slug] || []; }
     function reset(ids) { ids.forEach((id) => delete unlocked[id]); persist(); }
     return {
-      unlock, unlockCustom, has, checkGame, checkSite, checkAll, sync, mergeServer, progress, ctxFor, count, forGame,
+      unlock, unlockCustom, has, checkGame, checkSite, checkAll, progress, ctxFor, count, forGame,
       all: () => unlocked, defs: DEFS, byId: DEF_BY_ID, total: DEFS.length, reset, getPath,
-      replaceAll(map) { unlocked = map || {}; pending.clear(); Object.keys(unlocked).forEach((k) => pending.add(k)); persist(); },
+      replaceAll(map) { unlocked = map || {}; persist(); },
     };
   })();
 
   // ------------------------------------------------------------------
-  // Cloud saves (logged-in users)
+  // Player: a name and avatar picked by the player, kept in this browser.
   // ------------------------------------------------------------------
-  const cloud = (function () {
-    const metaKey = (dir) => "gg:savemeta:" + dir;
-    function meta(dir) { return store.get(metaKey(dir), { v: null, dirty: false, t: 0 }); }
-    function setMeta(dir, m) { store.set(metaKey(dir), m); }
-    function markDirty(dir) { const m = meta(dir); m.dirty = true; m.t = Date.now(); setMeta(dir, m); }
-    async function push(dir, opts) {
-      opts = opts || {};
-      if (!LOGGED_IN) return { ok: false };
-      const data = store.raw("gg:save:" + dir);
-      if (data == null) return { ok: false };
-      const m = meta(dir);
-      const r = await api("PUT", `/api/saves/${encodeURIComponent(dir)}/auto`, { data, base: m.v, force: !!opts.force },
-        { keepalive: !!opts.keepalive, quiet: true, retries: 1 });
-      if (r.ok) { setMeta(dir, { v: r.version, dirty: false, t: Date.now() }); }
-      else if (r.status !== 409 && !opts.keepalive && !opts.silent) {
-        toast({ type: "warning", title: "CLOUD SAVE", msg: "Couldn't save to cloud. Your progress is still saved on this device.", icon: "cloud" });
-      }
-      return r;
+  const player = (function () {
+    const KEY = "gg:profile:v1";
+    const AVATARS = ["joystick", "rocket", "ghost", "heart", "star", "crown", "sprout", "brain", "bolt", "die", "note", "swords"];
+    function get() {
+      const p = store.get(KEY, {}) || {};
+      return { name: typeof p.name === "string" ? p.name : "", avatar: AVATARS.includes(p.avatar) ? p.avatar : "joystick" };
     }
-    async function fetchSave(dir) {
-      const r = await api("GET", `/api/saves/${encodeURIComponent(dir)}/auto`, undefined, { quiet: true, retries: 1 });
-      return r.ok ? r.save : undefined;
+    const tidy = (name) => String(name || "").replace(/\s+/g, " ").trim();
+    function valid(name) { const n = tidy(name); return n.length >= 2 && n.length <= 16 && /^[\p{L}\p{N} _.'-]+$/u.test(n); }
+    function set(patch) {
+      const p = Object.assign(get(), patch || {});
+      if (patch && "name" in patch) p.name = valid(patch.name) ? tidy(patch.name) : "";
+      if (!AVATARS.includes(p.avatar)) p.avatar = "joystick";
+      store.set(KEY, p);
+      paint();
+      document.dispatchEvent(new CustomEvent("gg:player", { detail: p }));
+      return p;
     }
-    function adopt(dir, save) {
-      store.setRaw("gg:save:" + dir, save.data);
-      setMeta(dir, { v: save.version, dirty: false, t: Date.now() });
+    const display = () => get().name || "Player 1";
+    function paint() {
+      const p = get();
+      $$("[data-player-name]").forEach((el) => { el.textContent = p.name || el.dataset.playerName || "Player 1"; });
+      $$("[data-player-avatar]").forEach((el) => { el.innerHTML = icon(p.avatar); });
+      $$("[data-player-unnamed]").forEach((el) => { el.hidden = !!p.name; });
+      $$("[data-player-named]").forEach((el) => { el.hidden = !p.name; });
     }
-    // Before a game launches: reconcile local and cloud. Resolves to
-    // "local" | "cloud" | "cancel".
-    async function reconcile(dir, title) {
-      if (!LOGGED_IN) return "local";
-      const server = await Promise.race([fetchSave(dir), new Promise((r) => setTimeout(() => r(undefined), 5000))]);
-      if (server === undefined) return "local"; // offline: play local
-      const m = meta(dir);
-      const local = store.raw("gg:save:" + dir);
-      if (!server) { if (local != null) push(dir, { silent: true }); return "local"; }
-      if (local == null) { adopt(dir, server); return "cloud"; }
-      if (server.version === m.v) { if (m.dirty) push(dir, { silent: true }); return "local"; }
-      if (server.data === local) { setMeta(dir, { v: server.version, dirty: false, t: Date.now() }); return "local"; }
-      if (!m.dirty && m.v != null) { adopt(dir, server); toast({ type: "info", title: "CLOUD SAVE", msg: "Loaded your newer save from the cloud.", icon: "cloud", timeout: 3500 }); return "cloud"; }
-      const when = new Date(server.updated_at * 1000).toLocaleString();
-      const choice = await modal({
-        title: "CLOUD SAVE IS NEWER",
-        html: `<p>Your <strong>${esc(title)}</strong> save in the cloud (from ${esc(when)}) is different from the one on this device. Which one do you want to keep?</p>`,
-        dismissable: false,
-        actions: [
-          { label: "CANCEL", variant: "ghost", value: "cancel" },
-          { label: "KEEP LOCAL", variant: "secondary", value: "local" },
-          { label: "LOAD CLOUD", variant: "primary", value: "cloud", autofocus: true },
-        ],
-      }).result;
-      if (choice === "cloud") { adopt(dir, server); return "cloud"; }
-      if (choice === "local") { setMeta(dir, { v: server.version, dirty: true, t: Date.now() }); push(dir, { silent: true }); return "local"; }
-      return "cancel";
-    }
-    // After logging in: upload local saves the cloud doesn't have yet.
-    async function pushAllNew() {
-      const dirs = store.keys().filter((k) => k.startsWith("gg:save:")).map((k) => k.slice(8));
-      for (const dir of dirs) {
-        if (!BY_DIR[dir] && dir !== "_site") continue;
-        const m = meta(dir);
-        if (m.v == null) { const r = await push(dir, { silent: true }); if (r.status === 409) { m.dirty = true; setMeta(dir, m); } }
-      }
-    }
-    return { push, reconcile, markDirty, meta, pushAllNew, fetchSave };
-  })();
-
-  // ------------------------------------------------------------------
-  // Logged-in bootstrap: merge server state with this device.
-  // ------------------------------------------------------------------
-  function mergeStatsFromServer(s) {
-    if (!s || !s.games) return;
-    Object.keys(s.games).forEach((slug) => {
-      const a = stats.games[slug] || {}, b = s.games[slug] || {};
-      const m = {};
-      ["plays", "seconds", "wins", "losses", "last", "best"].forEach((k) => {
-        const nums = [a[k], b[k]].filter((x) => typeof x === "number");
-        if (nums.length) m[k] = Math.max.apply(null, nums);
+    // Dialog for picking a name and avatar.
+    function edit() {
+      const p = get();
+      let chosen = p.avatar;
+      const m = modal({
+        title: "YOUR PLAYER NAME", small: true,
+        html: `<p>Shown on your profile and filled in for you in multiplayer games. It's saved in this browser only.</p>
+          <div class="field"><label class="label" for="pn-name">Name</label>
+          <input class="input" id="pn-name" maxlength="16" autocomplete="nickname" spellcheck="false" value="${esc(p.name)}" placeholder="Player 1">
+          <div class="help">2-16 letters, numbers, spaces or - _ . '</div></div>
+          <div class="field"><div class="label" id="pn-av">Avatar</div><div class="swatches pn-avatars" role="radiogroup" aria-labelledby="pn-av">
+          ${AVATARS.map((a) => `<button type="button" class="avatar" role="radio" data-av="${a}" aria-label="${a}" aria-checked="${a === p.avatar}">${icon(a)}</button>`).join("")}
+          </div></div><div class="form-alert" hidden role="alert"><span></span></div>`,
+        actions: [{ label: "CANCEL", variant: "ghost" }, {
+          label: "SAVE", variant: "primary", onClick: (dlg) => {
+            const raw = dlg.querySelector("#pn-name").value;
+            if (tidy(raw) && !valid(raw)) {
+              const a = dlg.querySelector(".form-alert");
+              a.hidden = false;
+              a.querySelector("span").textContent = "Use 2-16 letters, numbers, spaces or - _ . '";
+              audio.play("error");
+              return false;
+            }
+            set({ name: raw, avatar: chosen });
+            toast({ type: "success", title: "SAVED", msg: "Hi, " + display() + "!", icon: "check", timeout: 2500 });
+          },
+        }],
       });
-      const firsts = [a.first, b.first].filter((x) => typeof x === "number");
-      if (firsts.length) m.first = Math.min.apply(null, firsts);
-      stats.games[slug] = m;
-    });
-    stats.days = Array.from(new Set([].concat(stats.days || [], s.days || []))).sort().slice(-400);
-    ["longestSession", "longestStreak", "sessions"].forEach((k) => {
-      stats[k] = Math.max(stats[k] || 0, s[k] || 0);
-    });
-    store.set(STATS_KEY, stats);
-  }
-  if (LOGGED_IN) {
-    const justIn = store.get("gg:justLoggedIn", false);
-    const server = PAGE.settings || {};
-    if (justIn) {
-      store.del("gg:justLoggedIn");
-      if (hadLocalSettings) { settings._t = Date.now(); store.set("gg:settings:v1", settings); api("PUT", "/api/settings", { settings }, { quiet: true }); }
-      else if (server && Object.keys(server).length) { settings = Object.assign({}, DEFAULTS, server); store.set("gg:settings:v1", settings); }
-      setTimeout(() => cloud.pushAllNew(), 1500);
-    } else if ((server._t || 0) > (settings._t || 0)) {
-      settings = Object.assign({}, DEFAULTS, server); store.set("gg:settings:v1", settings);
-    } else if ((settings._t || 0) > (server._t || 0)) {
-      pushSettings();
+      setTimeout(() => {
+        const inp = document.getElementById("pn-name");
+        if (!inp) return;
+        const box = inp.closest("dialog, .modal") || document;
+        box.querySelectorAll("[data-av]").forEach((b) => b.addEventListener("click", () => {
+          chosen = b.dataset.av;
+          box.querySelectorAll("[data-av]").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+        }));
+        inp.focus();
+        inp.select();
+      }, 30);
+      return m;
     }
-    mergeStatsFromServer(PAGE.stats);
-    ach.mergeServer(PAGE.unlocked || {});
-    pushStats();
-    setTimeout(() => ach.sync(), 2000);
-  }
+    document.addEventListener("click", (e) => {
+      if (e.target.closest('[data-action="edit-player"]')) { e.preventDefault(); edit(); }
+    });
+    window.addEventListener("storage", (e) => { if (e.key === KEY) paint(); });
+    return { get, set, edit, display, paint, valid, AVATARS };
+  })();
 
   // ------------------------------------------------------------------
   // First run: count achievements already earned by past play, quietly.
@@ -996,18 +882,19 @@
   // ------------------------------------------------------------------
   applySettings();
   initChrome();
+  player.paint();
   seedAchievements();
   whatsNew();
   document.addEventListener("visibilitychange", () => { if (document.hidden) store.set(STATS_KEY, stats); });
 
   window.Galaxy = {
-    PAGE, DATA, GAMES, BY_SLUG, BY_DIR, LOGGED_IN, store, esc, icon, dayKey, addDays, fmtDuration, fmtNum, timeAgo,
-    debounce, api, readSave,
+    PAGE, DATA, GAMES, BY_SLUG, BY_DIR, store, esc, icon, dayKey, addDays, fmtDuration, fmtNum, timeAgo,
+    debounce, readSave, player,
     settings: () => settings, setSetting, DEFAULTS, applySettings,
     audio, toast, sparkle, modal, confirm: confirmBox,
     stats: () => stats, saveStats, currentStreak, gameStats, totalSeconds, startSession, tickSession, recordOutcome, endSession,
     setStats(s) { stats = Object.assign(blankStats(), s || {}); store.set(STATS_KEY, stats); },
-    ach, cloud, shutterTo, showShortcuts, initScrollRow, konamiStep,
+    ach, shutterTo, showShortcuts, initScrollRow, konamiStep,
   };
   document.dispatchEvent(new CustomEvent("gg:ready"));
 })();

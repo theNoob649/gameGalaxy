@@ -1,0 +1,76 @@
+{% extends "brawlogy/site_base.html" %}
+{% block main %}
+<section class="hero">
+  <canvas class="hero-mascot" data-sprite="mascot" width="192" height="192" aria-hidden="true"></canvas>
+  <div class="hero-copy">
+    <h1 class="logo">BRAWLOGY</h1>
+    <p class="hero-tag">Every answer is a spell. The rarer the answer, the stronger the spell.</p>
+    <p class="hero-sub">Name as many things as you can in 25 seconds. Everyone says "dog". Who says "pangolin"? Play solo, or start a room and duel your friends.</p>
+    <div class="hero-buttons">
+      <a class="btn big primary" href="/play">PLAY SOLO<small>7 rounds. Cast or Recast.</small></a>
+      <a class="btn big pink" href="/play?create=1">CREATE ROOM<small>2 to 20 mages.</small></a>
+    </div>
+    <form class="quick-join" id="quick-join" action="/play" method="get">
+      <label class="lbl" for="qj-code">GOT A ROOM CODE?</label>
+      <input class="code-input small" id="qj-code" name="room" maxlength="4" placeholder="ABCD" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <button class="btn" type="submit">JOIN</button>
+    </form>
+  </div>
+</section>
+
+<section class="band">
+  <h2 class="screen-title">HOW A ROUND WORKS</h2>
+  <ol class="steps-row">
+    <li><b>1. A PROMPT APPEARS</b><span>"Name a pasta shape." "Name a Pokemon starter." You get 25 seconds.</span></li>
+    <li><b>2. CAST SPELLS</b><span>Every answer you type is a spell. Typos are forgiven. Wrong answers fizzle.</span></li>
+    <li><b>3. RARE IS POWERFUL</b><span>Answers are scored by how few players think of them. Penne is a Cantrip. Radiatori is a Ritual.</span></li>
+  </ol>
+</section>
+
+<section class="band">
+  <h2 class="screen-title">SIX TIERS OF MAGIC</h2>
+  <div class="tier-row">
+    {% for t in tiers %}
+    <div class="card t{{ loop.index0 }}"><canvas data-sprite="sigil" data-tier="{{ loop.index0 }}" width="22" height="22" aria-hidden="true"></canvas><span class="cn">{{ t.name }}</span><span class="ct"><b>{{ '{:,}'.format(t.points) }}</b></span></div>
+    {% endfor %}
+  </div>
+  <p class="hint">Rarity comes from real play. Every answer anyone casts nudges the odds, so the tiers sharpen the more people play.</p>
+</section>
+
+<section class="band two-col">
+  <div class="mode-card">
+    <canvas data-sprite="avatar" data-i="0" data-pose="1" width="96" height="96" aria-hidden="true"></canvas>
+    <h3>SOLO: CAST OR RECAST</h3>
+    <p>After each answer you get two seconds and a vague glow hinting at its power. Cast it, or spend mana to dispel it and try for something rarer. You might trade up. You might not.</p>
+  </div>
+  <div class="mode-card">
+    <canvas data-sprite="avatar" data-i="15" data-pose="2" width="96" height="96" aria-hidden="true"></canvas>
+    <h3>MULTIPLAYER: THE BRAWL</h3>
+    <p>Share a 4-letter code (or the QR) and up to 20 mages join. Cast the same spell as someone else and you're both pulled into a 15-second spell duel on a narrower prompt. Winner steals the points.</p>
+  </div>
+</section>
+
+<section class="band">
+  <h2 class="screen-title">PICK YOUR MAGE</h2>
+  <div class="avatar-parade">
+    {% for i in range(24) %}<canvas data-sprite="avatar" data-i="{{ i }}" data-pose="{{ (i % 3) and 0 or 2 }}" width="64" height="64" aria-hidden="true"></canvas>{% endfor %}
+  </div>
+</section>
+
+<section class="band">
+  <h2 class="screen-title">{{ packs|length }} THEME PACKS</h2>
+  <div class="packs">
+    {% for p in packs %}
+    <a class="pack" href="/packs#{{ p.key }}" style="--c: {{ p.color }}">
+      <canvas data-sprite="pack" data-icon="{{ p.icon }}" data-color="{{ p.color }}" width="28" height="28" aria-hidden="true"></canvas>
+      <span class="pn">{{ p.name|upper }}</span><span class="pb">{{ p.blurb }}</span>
+    </a>
+    {% endfor %}
+  </div>
+  <p class="hint">{{ '{:,}'.format(prompt_count) }} prompts and {{ '{:,}'.format(answer_count) }} accepted answers so far.</p>
+</section>
+
+<section class="band cta">
+  <a class="btn big primary" href="/play">START CASTING<small>No sign-up. Works on phones.</small></a>
+</section>
+{% endblock %}

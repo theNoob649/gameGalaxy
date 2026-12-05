@@ -103,19 +103,11 @@
     const mb = bytes / (1024 * 1024);
     $("#storage-line").textContent = `${mb < 0.1 ? (bytes / 1024).toFixed(1) + " KB" : mb.toFixed(2) + " MB"} of your device · ${saves} game save${saves === 1 ? "" : "s"}. Browsers allow about 5 MB.`;
     $("#storage-bar").style.width = Math.min(100, (mb / 5) * 100).toFixed(1) + "%";
-    const cl = $("#cloud-line");
-    if (cl && G.LOGGED_IN) {
-      G.api("GET", "/api/saves", undefined, { quiet: true }).then((r) => {
-        if (!r.ok) { cl.textContent = "Couldn't load cloud saves."; return; }
-        const total = r.saves.reduce((a, s) => a + s.size, 0);
-        cl.textContent = `${r.saves.length} game${r.saves.length === 1 ? "" : "s"} backed up · ${(total / 1024).toFixed(1)} KB of 50 MB.`;
-      });
-    }
   }
   usage();
   $("#clear-local").addEventListener("click", async () => {
     const ok = await G.confirm("CLEAR ALL LOCAL SAVES?", "<p>This deletes every game save, stat, achievement and setting stored in this browser. " +
-      (G.LOGGED_IN ? "Your cloud saves stay safe and come back next time you open each game." : "This can't be undone. Export first if you want a backup.") + "</p>", { danger: true, ok: "CLEAR EVERYTHING" });
+      "This can't be undone. Export first if you want a backup.</p>", { danger: true, ok: "CLEAR EVERYTHING" });
     if (!ok) return;
     ggKeys().forEach((k) => G.store.del(k));
     G.toast({ type: "success", title: "LOCAL DATA CLEARED", icon: "trash" });
@@ -171,107 +163,9 @@
         return; // keep this device's saves and settings
       }
       G.store.setRaw(k, data[k]);
-      if (k.startsWith("gg:save:") && G.LOGGED_IN) G.cloud.markDirty(k.slice(8));
     });
     G.toast({ type: "success", title: "IMPORTED", msg: "Reloading to apply...", icon: "upload" });
     setTimeout(() => location.reload(), 900);
   });
 
-  // ---- Account tab ----
-  if (!G.LOGGED_IN) return;
-  function form(fields) {
-    return fields.map((f) => `<div class="field"><label class="label" for="${f.id}">${G.esc(f.label)}</label>
-      <input class="input" id="${f.id}" type="${f.type || "password"}" autocomplete="${f.ac || "off"}" ${f.ph ? `placeholder="${G.esc(f.ph)}"` : ""}>${f.help ? `<div class="help">${G.esc(f.help)}</div>` : ""}</div>`).join("")
-      + '<div class="form-alert" hidden role="alert"><span></span></div>';
-  }
-  function modalError(dlg, msg) {
-    const a = dlg.querySelector(".form-alert");
-    a.hidden = !msg; a.querySelector("span").textContent = msg || "";
-    if (msg) G.audio.play("error");
-  }
-  $("#change-password").addEventListener("click", () => {
-    G.modal({
-      title: "CHANGE PASSWORD", small: true,
-      html: form([{ id: "cp-cur", label: "Current password", ac: "current-password" }, { id: "cp-new", label: "New password", ac: "new-password", help: "8+ characters, a letter and a number." }, { id: "cp-new2", label: "Confirm new password", ac: "new-password" }]),
-      actions: [{ label: "CANCEL", variant: "ghost" }, {
-        label: "SAVE", variant: "primary", onClick: async (dlg) => {
-          const cur = dlg.querySelector("#cp-cur").value, n1 = dlg.querySelector("#cp-new").value, n2 = dlg.querySelector("#cp-new2").value;
-          if (n1 !== n2) { modalError(dlg, "The new passwords don't match."); return false; }
-          const r = await G.api("POST", "/api/auth/change-password", { currentPassword: cur, newPassword: n1 });
-          if (!r.ok) { modalError(dlg, r.error); return false; }
-          G.toast({ type: "success", title: "PASSWORD CHANGED", msg: "Other devices were signed out.", icon: "lock" });
-          sessions();
-        },
-      }],
-    });
-  });
-  $("#change-email").addEventListener("click", () => {
-    G.modal({
-      title: "EMAIL", small: true,
-      html: "<p>Only used to send a password-reset link. Leave it empty to remove it.</p>" + form([{ id: "ce-email", label: "Email", type: "email", ac: "email", ph: "optional@example.com" }, { id: "ce-cur", label: "Current password", ac: "current-password" }]),
-      actions: [{ label: "CANCEL", variant: "ghost" }, {
-        label: "SAVE", variant: "primary", onClick: async (dlg) => {
-          const r = await G.api("POST", "/api/auth/change-email", { newEmail: dlg.querySelector("#ce-email").value.trim(), currentPassword: dlg.querySelector("#ce-cur").value });
-          if (!r.ok) { modalError(dlg, r.error); return false; }
-          $("#email-line").textContent = (r.email || "None on file.") + " Only used for password recovery.";
-          $("#change-email").textContent = r.email ? "CHANGE EMAIL" : "ADD EMAIL";
-          G.toast({ type: "success", title: "EMAIL SAVED", icon: "check" });
-        },
-      }],
-    });
-  });
-  $("#profile-public").addEventListener("change", async (e) => {
-    const r = await G.api("POST", "/api/profile/update", { profile_public: e.target.checked });
-    if (r.ok) G.toast({ type: "success", title: e.target.checked ? "PROFILE IS PUBLIC" : "PROFILE IS PRIVATE", icon: e.target.checked ? "eye" : "eye-off" });
-  });
-  document.querySelectorAll("[data-avatar]").forEach((b) => b.addEventListener("click", async () => {
-    const r = await G.api("POST", "/api/profile/update", { avatar: b.dataset.avatar });
-    if (!r.ok) return;
-    document.querySelectorAll("[data-avatar]").forEach((x) => {
-      const on = x === b;
-      x.setAttribute("aria-checked", String(on));
-      x.style.borderColor = on ? "var(--color-accent)" : "";
-      x.style.boxShadow = on ? "0 0 0 3px var(--color-accent-glow)" : "";
-    });
-    const pill = document.querySelector(".user-pill .avatar");
-    if (pill) pill.innerHTML = G.icon(b.dataset.avatar);
-  }));
-  async function sessions() {
-    const list = $("#session-list");
-    if (!list) return;
-    const r = await G.api("GET", "/api/account/sessions", undefined, { quiet: true });
-    if (!r.ok) { list.innerHTML = '<li class="muted">Couldn\'t load sessions.</li>'; return; }
-    list.innerHTML = r.sessions.map((s) => {
-      const ua = s.user_agent || "";
-      const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
-      const os = /Windows/.test(ua) ? "Windows" : /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
-      return `<li><span>${G.esc(browser)}${os ? " on " + G.esc(os) : ""}${s.ip_country ? " · " + G.esc(s.ip_country) : ""}${s.current ? ' <span class="badge ok">THIS DEVICE</span>' : ""}</span><span class="mono faint">${G.esc(G.timeAgo(s.last_used_at * 1000))}</span></li>`;
-    }).join("");
-  }
-  $("#signout-others").addEventListener("click", async () => {
-    const r = await G.api("POST", "/api/auth/logout-all", { keep_current: true });
-    if (r.ok) { G.toast({ type: "success", title: "SIGNED OUT", msg: `${r.signed_out} other session${r.signed_out === 1 ? "" : "s"} ended.`, icon: "door" }); sessions(); }
-  });
-  $("#logout").addEventListener("click", async () => {
-    await G.api("POST", "/api/auth/logout", {});
-    location.href = "/";
-  });
-  $("#delete-account").addEventListener("click", () => {
-    const name = G.PAGE.user.username;
-    G.modal({
-      title: "DELETE ACCOUNT", danger: true, small: true,
-      html: `<p>This permanently deletes your account, all cloud saves, and all achievements. Saves on this device stay. Type your username to confirm.</p>` +
-        form([{ id: "da-name", label: `Type ${name}`, type: "text", ac: "off" }, { id: "da-pw", label: "Password", ac: "current-password" }]),
-      actions: [{ label: "CANCEL", variant: "ghost" }, {
-        label: "DELETE FOREVER", variant: "danger", onClick: async (dlg) => {
-          if (dlg.querySelector("#da-name").value.trim().toLowerCase() !== name.toLowerCase()) { modalError(dlg, "Type your username exactly."); return false; }
-          const r = await G.api("DELETE", "/api/profile", { username: dlg.querySelector("#da-name").value.trim(), password: dlg.querySelector("#da-pw").value });
-          if (!r.ok) { modalError(dlg, r.error); return false; }
-          G.store.keys().filter((k) => k.startsWith("gg:savemeta:")).forEach((k) => G.store.del(k));
-          location.href = "/";
-        },
-      }],
-    });
-  });
-  if ($("#panel-account") && !$("#panel-account").hidden) sessions();
 })();

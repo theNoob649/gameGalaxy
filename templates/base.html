@@ -6,9 +6,12 @@
   <title>{% block title %}Game Galaxy{% endblock %}</title>
   <meta name="description" content="{% block description %}Game Galaxy is a free retro arcade: {{ game_count }} browser games, daily puzzles, achievements and streaks. No downloads, no ads.{% endblock %}">
   <meta name="theme-color" content="#0B0F1E">
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" href="/static/img/logo-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="/static/img/logo-192.png" sizes="192x192" type="image/png">
   <link rel="apple-touch-icon" href="/static/img/logo-180.png">
+  <meta property="og:site_name" content="Game Galaxy">
+  <meta property="og:image" content="{{ request.url_root }}static/img/logo.png">
   <link rel="preload" href="/static/fonts/press-start-2p.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/fonts/inter-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/css/fonts.css?v={{ site_version }}">
@@ -47,23 +50,20 @@
 
   <header class="marquee" role="banner">
     <div class="container marquee-inner">
-      <nav class="nav-left" aria-label="Main">
+      <div class="nav-left">
         <button class="icon-btn hamburger" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav" data-action="menu">{{ icon('menu') }}</button>
-        <a class="nav-link" href="/" {% if page == 'hub' %}aria-current="page"{% endif %}>{{ icon('home') }}<span class="lbl">HUB</span></a>
-        <a class="nav-link" href="/games" {% if page == 'games' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span class="lbl">GAMES</span></a>
-        <a class="nav-link" href="/profile" {% if page == 'profile' %}aria-current="page"{% endif %}>{{ icon('user') }}<span class="lbl">PROFILE</span></a>
-        <a class="nav-link" href="/settings" {% if page == 'settings' %}aria-current="page"{% endif %}>{{ icon('gear') }}<span class="lbl">SETTINGS</span></a>
-      </nav>
-      <a class="wordmark" href="/" aria-label="Game Galaxy home">{{ icon('rocket') }}{{ m.wordmark() }}</a>
+        <a class="logo-link" href="/" aria-label="Game Galaxy home"><img class="logo" src="/static/img/logo-64.png" alt="" width="40" height="40"></a>
+        <nav class="main-nav" aria-label="Main">
+          <a class="nav-link" href="/" {% if page == 'hub' %}aria-current="page"{% endif %}>HUB</a>
+          <a class="nav-link" href="/games" {% if page == 'games' %}aria-current="page"{% endif %}>GAMES</a>
+          <a class="nav-link" href="/profile" {% if page == 'profile' %}aria-current="page"{% endif %}>PROFILE</a>
+          <a class="nav-link" href="/settings" {% if page == 'settings' %}aria-current="page"{% endif %}>SETTINGS</a>
+        </nav>
+      </div>
+      <a class="wordmark" href="/" aria-label="Game Galaxy home">{{ m.wordmark() }}</a>
       <div class="nav-right">
         <span class="today-date" id="today-date">{{ today.strftime('%a %d %b %Y')|upper }}</span>
-        {% if current_user %}
-          <a class="user-pill" href="/profile" title="Your profile"><span class="avatar">{{ icon(current_user.avatar or 'rocket') }}</span><span class="name">{{ current_user.username }}</span></a>
-        {% elif accounts_enabled %}
-          <a class="btn btn-secondary btn-sm" href="/login?next={{ request.path|urlencode }}">LOG IN</a>
-        {% else %}
-          <a class="user-pill" href="/profile" title="Your stats on this device"><span class="avatar">{{ icon('joystick') }}</span><span class="name">Player 1</span></a>
-        {% endif %}
+        <a class="user-pill" href="/profile" title="Your profile"><span class="avatar" data-player-avatar>{{ icon('joystick') }}</span><span class="name" data-player-name="Player 1">Player 1</span></a>
       </div>
     </div>
   </header>
@@ -72,7 +72,6 @@
     <a href="/games">{{ icon('grid') }}ALL GAMES</a>
     <a href="/profile">{{ icon('user') }}PROFILE</a>
     <a href="/settings">{{ icon('gear') }}SETTINGS</a>
-    {% if accounts_enabled and not current_user %}<a href="/login">{{ icon('door') }}LOG IN</a>{% endif %}
   </nav>
 
   <main id="main" tabindex="-1">
@@ -104,7 +103,7 @@
       </div>
     </div>
     <div class="container footer-bottom">
-      <span>{% if accounts_enabled %}Saves stay on your device, plus the cloud if you log in.{% else %}Saves stay on your device.{% endif %}</span>
+      <span>No accounts: your name, saves and achievements stay in this browser.</span>
       <span class="mono">v1.0.0 &middot; build {{ site_version }}</span>
     </div>
   </footer>

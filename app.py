@@ -3,9 +3,12 @@
 Pages are server-rendered Jinja templates; games are self-contained vanilla
 JS pages under static/games/<dir>/ embedded in an iframe on /fun/<slug>.
 
-Guest-first: saves, settings, stats and achievements live in the browser.
-Accounts (cloud sync, public profiles) switch on only when a persistent
-database is configured; see gg/db.py.
+There are no accounts: the player's name, saves, settings, stats and
+achievements all live in the browser (localStorage).
+
+Brawlogy (brawlogy/) is mounted at /brawlogy: its game client, answer
+checking, rarity counts and multiplayer rooms. It also runs on its own as
+a separate website (see brawlogy/README.md).
 """
 
 import json
@@ -13,18 +16,15 @@ import logging
 import os
 from datetime import date
 
-if __name__ == "__main__":
-    # `python app.py` = local development: keep accounts in game_galaxy.db.
-    os.environ.setdefault("GG_LOCAL_DB", "1")
-
 from flask import (
-    Flask, Response, abort, g, redirect, render_template, request, url_for,
+    Flask, Response, abort, g, redirect, render_template, request, send_from_directory, url_for,
 )
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+import brawlogy
 from gg import achievements as ach
-from gg import api, auth, db, icons
+from gg import icons
 from gg.catalog import (
     CATEGORIES, CATEGORY_BY_KEY, DAILY_SLUGS, GAMES, GAMES_BY_SLUG, SLUG_ALIASES,
     client_catalog, featured_for, games_in, similar_games,
@@ -46,9 +46,7 @@ app = Flask(__name__)
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
-app.register_blueprint(api.bp)
-
-db.init()
+brawlogy.init_app(app, url_prefix="/brawlogy", embed="gg", join_path="/fun/brawlogy?room={code}")
 
 icons.SPRITE_URL = f"/icons.svg?v={SITE_VERSION}"
 PLAUSIBLE_DOMAIN = os.environ.get("PLAUSIBLE_DOMAIN", "").strip()
@@ -59,45 +57,18 @@ PLAUSIBLE_DOMAIN = os.environ.get("PLAUSIBLE_DOMAIN", "").strip()
 # --------------------------------------------------------------------------
 @app.after_request
 def _after(resp):
-    auth.apply_cookies(resp)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if request.path.startswith("/api/"):
+    if "/api/" in request.path:
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
-def _user_payload():
+def _page_payload():
     """Small JSON blob inlined into every page for the front-end."""
-    u = auth.current_user()
-    payload = {
-        "accounts": db.enabled(),
-        "csrf": auth.csrf_token(),
-        "version": SITE_VERSION,
-        "user": None,
-    }
-    if u:
-        payload.update(api.user_bundle(u))
-    return payload
-
-
-@app.template_filter("ts_date")
-def ts_date(ts):
-    from datetime import datetime, timezone
-
-    try:
-        return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%d %b %Y").upper()
-    except (TypeError, ValueError):
-        return ""
-
-
-@app.template_filter("duration")
-def duration(sec):
-    sec = int(sec or 0)
-    h, m = divmod(sec // 60, 60)
-    return f"{h}h {m}m" if h else f"{m}m" if m else f"{sec}s"
+    return {"version": SITE_VERSION}
 
 
 @app.context_processor
@@ -105,9 +76,6 @@ def inject_globals():
     return {
         "site_version": SITE_VERSION,
         "latest_notes": CHANGELOG[0],
-        "accounts_enabled": db.enabled(),
-        "current_user": auth.current_user(),
-        "csrf_token": auth.csrf_token(),
         "icon": lambda name, cls="", label=None, size=None: Markup(icons.icon(name, cls, label, size)),
         "sprite_url": icons.SPRITE_URL,
         "categories": CATEGORIES,
@@ -115,7 +83,7 @@ def inject_globals():
         "games": GAMES,
         "game_count": len(GAMES),
         "plausible_domain": PLAUSIBLE_DOMAIN,
-        "page_data": lambda: Markup(json.dumps(_user_payload()).replace("</", "<\\/")),
+        "page_data": lambda: Markup(json.dumps(_page_payload()).replace("</", "<\\/")),
         "today": date.today(),
     }
 
@@ -129,7 +97,7 @@ def hub():
     shelves = [{"cat": c, "games": games_in(c["key"])} for c in CATEGORIES]
     dailies = [GAMES_BY_SLUG[s] for s in DAILY_SLUGS]
     return render_template("hub.html", page="hub", featured=featured, featured_tagline=tagline,
-                           shelves=shelves, dailies=dailies)
+                           shelves=shelves, dailies=dailies, mp_game=GAMES_BY_SLUG.get("brawlogy"))
 
 
 @app.route("/games")
@@ -170,58 +138,14 @@ def profile():
     return render_template("profile.html", page="profile", public_user=None)
 
 
+# Accounts were removed; old links land on the profile page.
 @app.route("/profile/<username>")
-def public_profile(username):
-    if not db.enabled():
-        abort(404)
-    from sqlalchemy import select
-
-    with db.begin() as c:
-        row = c.execute(select(db.users).where(db.users.c.username_lower == username.lower())).mappings().first()
-        if not row:
-            abort(404)
-        me = auth.current_user()
-        if me and me["id"] == row["id"]:
-            return redirect(url_for("profile"))
-        if not row["profile_public"]:
-            return render_template("profile_public.html", page="profile", hidden=True, who=row["username"]), 200
-        unlocked = api._unlocked(c, row["id"])
-        recent = api._recent_plays(c, row["id"], 10)
-    stats = api._loads(row["stats_json"], {})
-    shown = {k: v for k, v in unlocked.items() if not ach.DEFS_BY_ID.get(k, {}).get("secret")}
-    return render_template(
-        "profile_public.html", page="profile", hidden=False, who=row["username"], prof=row,
-        unlocked=shown, secret_count=len(unlocked) - len(shown), summary=ach.summarize(unlocked),
-        stats=stats, recent=recent, defs=ach.DEFS_BY_ID, site_defs=ach.SITE_DEFS,
-    )
-
-
-def _auth_page(template, **kw):
-    if not db.enabled():
-        return render_template("accounts_off.html", page="auth"), 200
-    if auth.current_user() and template in ("login.html", "signup.html"):
-        return redirect(request.args.get("next") or url_for("profile"))
-    return render_template(template, page="auth", **kw)
-
-
 @app.route("/login")
-def login():
-    return _auth_page("login.html")
-
-
 @app.route("/signup")
-def signup():
-    return _auth_page("signup.html")
-
-
 @app.route("/forgot-password")
-def forgot_password():
-    return _auth_page("forgot.html")
-
-
 @app.route("/reset-password")
-def reset_password():
-    return _auth_page("reset.html", token=request.args.get("token", ""))
+def old_account_pages(username=None):
+    return redirect(url_for("profile"), code=301)
 
 
 @app.route("/about")
@@ -256,14 +180,14 @@ def page_500():
 
 @app.errorhandler(404)
 def not_found(_e):
-    if request.path.startswith("/api/"):
+    if "/api/" in request.path:
         return {"ok": False, "error": "Not found."}, 404
     return render_template("error.html", page="error", code=404), 404
 
 
 @app.errorhandler(500)
 def server_error(_e):
-    if request.path.startswith("/api/"):
+    if "/api/" in request.path:
         return {"ok": False, "error": "Server error."}, 500
     return render_template("error.html", page="error", code=500), 500
 
@@ -299,16 +223,15 @@ def icon_sprite():
     return resp
 
 
-@app.route("/favicon.svg")
-def favicon_svg():
-    resp = Response(icons.favicon_svg(), mimetype="image/svg+xml")
-    resp.headers["Cache-Control"] = "public, max-age=604800"
-    return resp
+@app.route("/favicon.ico")
+def favicon_ico():
+    return send_from_directory(app.static_folder, "favicon.ico", mimetype="image/vnd.microsoft.icon",
+                               max_age=604800)
 
 
 @app.route("/robots.txt")
 def robots():
-    return Response("User-agent: *\nDisallow: /api/\nSitemap: " + request.host_url + "sitemap.xml\n",
+    return Response("User-agent: *\nDisallow: /brawlogy/api/\nSitemap: " + request.host_url + "sitemap.xml\n",
                     mimetype="text/plain")
 
 

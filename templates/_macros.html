@@ -13,6 +13,7 @@
     <img src="{{ g.thumb }}" alt="" loading="lazy" decoding="async" width="440" height="360">
     <div class="play-overlay"><span>{{ icon('play') }}{{ 'PLAY' if g.playable else 'BEING FIXED' }}</span></div>
     {% if variant == "grid" %}<span class="badge cat-badge">{{ cat.chip }}</span>{% endif %}
+    {% if g.online %}<span class="badge online online-badge">MULTIPLAYER</span>{% endif %}
   </div>
   <div class="body">
     <div>

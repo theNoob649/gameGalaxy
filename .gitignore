@@ -1,5 +1,7 @@
-# Local SQLite database (contains real user accounts + password hashes)
+# Local SQLite databases (Brawlogy answer counts, old account data)
 game_galaxy.db
+brawlogy/*.db
+*.sqlite3
 *.db-journal
 *.db-wal
 *.db-shm

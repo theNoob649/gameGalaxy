@@ -1,6 +1,6 @@
-/* Your profile: lifetime stats, achievements (site / per game / secret),
-   per-game stats, recent plays, cloud saves. Works for guests (this
-   device) and logged-in players (merged with the server). */
+/* Your profile: player name, lifetime stats, achievements (site / per
+   game / secret), per-game stats and recent plays. Everything comes from
+   this browser. */
 (function () {
   "use strict";
   const G = window.Galaxy;
@@ -9,22 +9,11 @@
   const stats = G.stats();
   const un = G.ach.all();
 
-  if (G.store.get("gg:welcome", false)) {
-    G.store.del("gg:welcome");
-    setTimeout(() => G.toast({ type: "success", title: "WELCOME TO GAME GALAXY", msg: "Your account is ready. Saves on this device are being backed up now.", icon: "rocket", timeout: 6000 }), 400);
-  }
-
   // ---- header chips ----
   const total = G.totalSeconds();
   $("#h-time").textContent = G.fmtDuration(total);
   $("#h-ach").textContent = `${G.ach.count()} / ${G.ach.total}`;
   $("#h-streak").textContent = `${G.currentStreak()}-DAY STREAK`;
-  const copy = $("#copy-link");
-  if (copy) copy.addEventListener("click", async () => {
-    const url = location.origin + copy.dataset.url;
-    try { await navigator.clipboard.writeText(url); G.toast({ type: "success", title: "LINK COPIED", msg: url, icon: "check" }); }
-    catch (e) { G.toast({ type: "info", title: "YOUR PUBLIC LINK", msg: url, icon: "external" }); }
-  });
 
   // ---- lifetime stats ----
   const games = stats.games;
@@ -128,32 +117,5 @@
   }
   const localRecent = (stats.log || []).slice().reverse().map((e) => ({ game: e.g, at: e.t, dur: e.d, outcome: e.o, score: null }));
 
-  if (!G.LOGGED_IN) { renderTimeline(localRecent); return; }
-
-  G.api("GET", "/api/profile/me").then((r) => {
-    if (!r.ok) { renderTimeline(localRecent); return; }
-    const server = (r.recent || []).map((p) => ({ game: p.game, at: p.started_at * 1000, dur: p.duration_sec, outcome: p.outcome, score: p.final_score }));
-    renderTimeline(server.length ? server : localRecent);
-    const cl = $("#cloud-list");
-    if (!r.saves.length) { cl.innerHTML = '<li class="muted">No cloud saves yet. Play any game and it backs up automatically.</li>'; return; }
-    cl.innerHTML = r.saves.map((s) => {
-      const g = G.BY_DIR[s.game];
-      return `<li data-game="${G.esc(s.game)}"><img src="${g ? g.thumb : ""}" alt="" loading="lazy"><div><div class="tname">${G.esc(g ? g.title : s.game)}</div>
-        <div class="tmeta">Last synced ${G.esc(G.timeAgo(s.updated_at * 1000))} · ${(s.size / 1024).toFixed(1)} KB · v${s.version}</div></div>
-        <button class="btn btn-ghost btn-sm" type="button" data-del="${G.esc(s.game)}">${G.icon("trash")}DELETE</button></li>`;
-    }).join("");
-    cl.addEventListener("click", async (e) => {
-      const b = e.target.closest("[data-del]");
-      if (!b) return;
-      const dir = b.dataset.del, g = G.BY_DIR[dir];
-      const ok = await G.confirm("DELETE CLOUD SAVE?", `<p>Delete the cloud copy of <strong>${G.esc(g ? g.title : dir)}</strong>? The save on this device stays.</p>`, { danger: true, ok: "DELETE" });
-      if (!ok) return;
-      const res = await G.api("DELETE", `/api/saves/${encodeURIComponent(dir)}/auto`);
-      if (res.ok) {
-        G.store.del("gg:savemeta:" + dir);
-        b.closest("li").remove();
-        G.toast({ type: "success", title: "CLOUD SAVE DELETED", icon: "trash" });
-      }
-    });
-  });
+  renderTimeline(localRecent);
 })();

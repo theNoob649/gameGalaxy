@@ -1,4 +1,4 @@
-/* Game page: loading sequence, cloud-save reconcile, session tracking,
+/* Game page: loading sequence, session tracking,
    HUD, pause menu, tutorial, fullscreen, achievements sidebar. */
 (function () {
   "use strict";
@@ -12,7 +12,7 @@
   const S = () => G.settings();
 
   let session = null, paused = false, tutorialOpen = false, loaded = false, leaving = false;
-  let lastInput = 0, lastTick = 0, cloudTimer = null, startBest = null, recordShown = false;
+  let lastInput = 0, lastTick = 0, startBest = null, recordShown = false;
   let failTimer = null, slowTimer = null;
 
   // ------------------------------------------------------------------
@@ -46,9 +46,6 @@
     setProgress(12);
     slowTimer = setTimeout(() => { loadSub.hidden = false; }, 3000);
     failTimer = setTimeout(fail, 20000);
-    let decision = "local";
-    if (game.tracked) decision = await G.cloud.reconcile(game.dir, game.title);
-    if (decision === "cancel") { leave("/"); return; }
     setProgress(50);
     const minShow = new Promise((r) => setTimeout(r, 650));
     frame.onload = async () => {
@@ -65,7 +62,15 @@
       frame.classList.add("ready");
       onFrameLoaded();
     };
-    frame.src = game.src;
+    frame.src = game.src + roomQuery();
+  }
+  // Room links (/fun/brawlogy?room=ABCD) go through to the game itself.
+  function roomQuery() {
+    if (!game.roomLinks) return "";
+    const here = new URLSearchParams(location.search), out = new URLSearchParams();
+    ["room", "create", "join"].forEach((k) => { if (here.get(k)) out.set(k, here.get(k)); });
+    const q = out.toString();
+    return q ? "?" + q : "";
   }
   $("#load-retry").addEventListener("click", () => { frame.removeAttribute("src"); launch(); });
 
@@ -117,14 +122,10 @@
 
   function flush(keepalive) {
     if (session) { G.endSession(session, keepalive); }
-    if (G.LOGGED_IN && game.tracked && G.cloud.meta(game.dir).dirty) G.cloud.push(game.dir, { keepalive: true, silent: true });
   }
   window.addEventListener("pagehide", () => flush(true));
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      G.saveStats();
-      if (G.LOGGED_IN && game.tracked && G.cloud.meta(game.dir).dirty) G.cloud.push(game.dir, { silent: true });
-    }
+    if (document.hidden) G.saveStats();
   });
 
   // ------------------------------------------------------------------
@@ -203,43 +204,12 @@
     const sc = hudValue(0);
     if (session && sc != null) session.score = Math.round(sc);
     G.ach.checkGame(game.slug, lastSave);
-    if (G.LOGGED_IN && game.tracked) {
-      G.cloud.markDirty(game.dir);
-      if (!cloudTimer) {
-        cloudTimer = setTimeout(async () => {
-          cloudTimer = null;
-          const r = await G.cloud.push(game.dir);
-          if (r.status === 409) onCloudConflict();
-        }, (Number(S().autosave) || 30) * 1000);
-      }
-    }
-  }
-  async function onCloudConflict() {
-    const keep = await G.modal({
-      title: "SAVED ON ANOTHER DEVICE",
-      html: "<p>Your cloud save for this game changed on another device while you were playing. Keep this device's progress, or switch to the cloud version?</p>",
-      dismissable: false,
-      actions: [{ label: "USE CLOUD", variant: "secondary", value: "cloud" }, { label: "KEEP THIS DEVICE", variant: "primary", value: "local", autofocus: true }],
-    }).result;
-    if (keep === "local") G.cloud.push(game.dir, { force: true });
-    else { const sv = await G.cloud.fetchSave(game.dir); if (sv) { G.store.setRaw("gg:save:" + game.dir, sv.data); G.store.set("gg:savemeta:" + game.dir, { v: sv.version, dirty: false, t: Date.now() }); restart(); } }
   }
   function onOutcome(outcome) {
     G.recordOutcome(session, outcome);
     G.audio.play(outcome === "win" ? "win" : "gameover");
     $("#again-btn").hidden = outcome !== "lose";
     renderStats();
-    // A finished game is a checkpoint: back it up now instead of waiting
-    // for the autosave timer (the game usually saves right around the win).
-    if (G.LOGGED_IN && game.tracked) {
-      setTimeout(async () => {
-        if (!G.cloud.meta(game.dir).dirty) return;
-        clearTimeout(cloudTimer);
-        cloudTimer = null;
-        const r = await G.cloud.push(game.dir, { silent: true });
-        if (r.status === 409) onCloudConflict();
-      }, 1200);
-    }
   }
 
   // ------------------------------------------------------------------
@@ -379,11 +349,9 @@
     else if (opt === "crt") G.setSetting("crt", !S().crt);
     else if (opt === "fps") G.setSetting("fps", !S().fps);
     else if (opt === "reset") {
-      const ok = await G.confirm("RESET SAVE?", `<p>This deletes your <strong>${G.esc(game.title)}</strong> save on this device${G.LOGGED_IN ? " and in the cloud" : ""}. Achievements you've earned stay.</p>`, { danger: true, ok: "RESET" });
+      const ok = await G.confirm("RESET SAVE?", `<p>This deletes your <strong>${G.esc(game.title)}</strong> save on this device. Achievements you've earned stay.</p>`, { danger: true, ok: "RESET" });
       if (!ok) return;
       G.store.del("gg:save:" + game.dir);
-      G.store.del("gg:savemeta:" + game.dir);
-      if (G.LOGGED_IN) await G.api("DELETE", `/api/saves/${encodeURIComponent(game.dir)}/auto`);
       G.toast({ type: "success", title: "SAVE RESET", icon: "trash" });
       restart();
     }

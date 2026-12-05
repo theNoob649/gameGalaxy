@@ -1297,16 +1297,3 @@ def sprite_file():
     """Standalone sprite document served at /icons.svg."""
     body = "".join(symbol(n) for n in sorted(bitmaps()))
     return f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>'
-
-
-def favicon_svg():
-    rows = bitmaps()["rocket"]
-    parts = []
-    for letter, color in PALETTE.items():
-        rr = _runs(rows, letter)
-        if rr:
-            parts.append(f'<path fill="{color}" d="{_path(rr)}"/>')
-    return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" '
-        f'shape-rendering="crispEdges">{"".join(parts)}</svg>'
-    )

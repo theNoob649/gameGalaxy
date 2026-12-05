@@ -107,6 +107,7 @@
         <span class="badge accent">{{ category.chip }}</span>
         <span class="badge">{{ 'EASY' if game.difficulty == 1 else 'MEDIUM' if game.difficulty == 2 else 'HARD' }}</span>
         <span class="badge">{{ game.players }} PLAYER{{ 'S' if game.players != '1' }}</span>
+        {% if game.online %}<span class="badge online">MULTIPLAYER</span>{% endif %}
         {% if game.daily %}<span class="badge warm">DAILY</span>{% endif %}
       </div>
       <p class="desc">{{ game.description }}</p>
@@ -145,7 +146,8 @@
   "slug": game.slug, "dir": game.dir, "title": game.title, "src": game.src,
   "external": game.external_url is not none, "playable": game.playable, "tracked": game.tracked,
   "tutorial": game.tutorial, "ownTutorial": game.own_tutorial, "hud": game.hud,
-  "landscape": game.landscape, "wins": game.wins, "color": game.color, "thumb": game.thumb
+  "landscape": game.landscape, "wins": game.wins, "color": game.color, "thumb": game.thumb,
+  "roomLinks": game.room_links
 }|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/js/play.js?v={{ site_version }}" defer></script>{% endblock %}

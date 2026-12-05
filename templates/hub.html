@@ -6,15 +6,13 @@
   {# B: Greeting #}
   <section class="greet" aria-labelledby="greet-h">
     <h1 id="greet-h" class="glow">
-      {% if current_user %}Welcome back, <span class="name">{{ current_user.username }}</span>{% else %}Welcome to Game Galaxy{% endif %}
+      <span data-player-unnamed>Welcome to Game Galaxy</span><span data-player-named hidden>Welcome back, <span class="name" data-player-name></span></span>
     </h1>
     <div class="stat-chips" id="stat-chips">
       <span class="chip" data-chip="time" hidden>{{ icon('clock') }}<span>TOTAL PLAYTIME: <b data-v>0m</b></span></span>
       <span class="chip" data-chip="ach" hidden>{{ icon('trophy', 'trophy') }}<span><b data-v>0</b> ACHIEVEMENTS</span></span>
       <span class="chip" data-chip="streak" hidden>{{ icon('flame', 'flame') }}<span><b data-v>0</b>-DAY STREAK</span></span>
-      {% if accounts_enabled and not current_user %}
-      <a class="cta-link" href="/signup">{{ icon('cloud') }}Create an account to save your progress</a>
-      {% endif %}
+      <a class="cta-link" href="/profile" data-action="edit-player" data-player-unnamed>{{ icon('user') }}Pick a player name</a>
       <a class="cta-link" href="/games" id="first-visit-cta" hidden>{{ icon('joystick') }}Pick a game to start your first streak</a>
     </div>
   </section>
@@ -80,6 +78,28 @@
     </div>
   </section>
 
+  {# Multiplayer: Brawlogy rooms #}
+  {% if mp_game %}
+  <section class="section" aria-labelledby="mp-h">
+    <div class="section-head"><h2 class="section-title" id="mp-h">{{ icon('swords') }}MULTIPLAYER &mdash; LOOKING FOR A GAME?</h2></div>
+    <div class="card mp-callout" style="--c: {{ mp_game.color }}">
+      <a class="art" href="{{ url_for('play', slug=mp_game.slug) }}" tabindex="-1" aria-hidden="true"><img src="{{ mp_game.thumb }}" alt="" loading="lazy"></a>
+      <div class="copy">
+        <span class="kicker">{{ mp_game.title }} &middot; 2 TO 20 PLAYERS</span>
+        <p><strong>Start a room, play with friends.</strong> Share a 4-letter code, everyone joins from their own phone or computer, and the same answer means a spell duel.</p>
+        <div class="row">
+          <a class="btn btn-primary" href="{{ url_for('play', slug=mp_game.slug) }}?create=1">{{ icon('play') }}CREATE ROOM</a>
+          <form class="mp-join" action="{{ url_for('play', slug=mp_game.slug) }}" method="get">
+            <label class="sr-only" for="mp-code">Room code</label>
+            <input id="mp-code" name="room" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" pattern="[A-Za-z]{4}" required>
+            <button class="btn btn-secondary" type="submit">JOIN</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
   {# F: Recently played #}
   <section class="section" id="recent" hidden aria-labelledby="recent-h">
     <div class="section-head"><h2 class="section-title" id="recent-h">{{ icon('clock') }}RECENTLY PLAYED</h2></div>
@@ -114,21 +134,9 @@
     {% endfor %}
   </section>
 
-  {# H: Achievement ticker (or account CTA for guests) #}
+  {# H: Achievement ticker #}
   <section class="section" aria-label="Achievement progress">
-    {% if accounts_enabled and not current_user %}
-    <div class="card cta-panel">
-      <div>
-        <h3>{{ icon('cloud', 'md') }} CREATE ACCOUNT</h3>
-        <p>Keep your saves, achievements and streaks in the cloud and pick up on any device. Email is optional.</p>
-      </div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap">
-        <a class="btn btn-primary" href="/signup">CREATE ACCOUNT</a>
-        <a class="btn btn-secondary" href="/login">LOG IN</a>
-      </div>
-    </div>
-    {% endif %}
-    <div class="panel ticker" id="ticker" {% if accounts_enabled and not current_user %}hidden{% endif %}>
+    <div class="panel ticker" id="ticker">
       <span class="label">{{ icon('trophy') }}ACHIEVEMENT PROGRESS</span>
       <div class="ticker-window"><div class="ticker-track" id="ticker-track"></div></div>
     </div>

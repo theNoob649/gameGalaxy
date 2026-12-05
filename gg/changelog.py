@@ -1,11 +1,29 @@
 """Release notes. Newest first. Bump SITE_VERSION for every user-visible
 release; each device sees the "What's new" popup once per version."""
 
-SITE_VERSION = "2026-12-02.a"
+SITE_VERSION = "2026-12-05.a"
 
 CHANGELOG = [
     {
         "version": SITE_VERSION,
+        "date": "2026-12-05",
+        "title": "Brawlogy, and no more accounts",
+        "added": [
+            "Brawlogy: rarity-scored trivia where every answer is a spell, and the fewer people who think of it, the stronger it hits. Play seven solo rounds of Cast or Recast, or start a room for up to 20 players with a 4-letter code. Cast the same spell as someone else and you're both pulled into a 15-second spell duel. Ten theme packs and 16 achievements.",
+            "A Multiplayer section on the Hub: create a room or type a code to join one.",
+            "Pick a player name and avatar from your profile, settings or the Hub. It's saved in this browser.",
+            "Maze Muncher is back, rebuilt from scratch: a new maze, four ghosts that each hunt differently, power pellets, fruit, 256 levels, sound and 11 achievements. Your game saves between levels.",
+        ],
+        "changed": [
+            "The Game Galaxy logo is back in the top bar and as the browser tab icon.",
+            "A cleaner top bar that no longer crowds together on smaller screens.",
+        ],
+        "removed": [
+            "Accounts and cloud saves. Everything (name, saves, stats, achievements and settings) now lives in your browser. To move to another device, use Export and Import in Settings.",
+        ],
+    },
+    {
+        "version": "2026-12-02.a",
         "date": "2026-12-02",
         "title": "The Arcade Update",
         "added": [

@@ -612,25 +612,15 @@ async def play_tetris(page):
 
 
 async def play_pacman(page):
-    await page.click("#play")
-    await asyncio.sleep(0.1)
-    await page.evaluate("""() => {
-        // remove a chunk of dots in the lower half so the maze looks mid-eaten
-        dots = dots.filter((d) => d.r < 10 || ((d.r + d.c) % 2 === 0));
-        pac.x = 12 * TILE + 6;
-        pac.y = 17 * TILE + 8;
-        pac.dir = { x: 1, y: 0 };
-        // position ghosts near pac
-        if (ghosts[0]) { ghosts[0].x = 14 * TILE; ghosts[0].y = 17 * TILE; }
-        if (ghosts[1]) { ghosts[1].x = 13 * TILE; ghosts[1].y = 14 * TILE; ghosts[1].frightened = true; }
-        if (ghosts[2]) { ghosts[2].x = 17 * TILE; ghosts[2].y = 19 * TILE; }
-        if (ghosts[3]) { ghosts[3].x = 10 * TILE; ghosts[3].y = 19 * TILE; }
-        score = 1240;
-        scoreEl.textContent = score;
-        alive = false;
-        draw();
-    }""")
-    await asyncio.sleep(0.15)
+    # Maze Muncher keeps its state private, so really play a few seconds:
+    # out of the spawn corridor and along the lower dots while the ghosts leave home.
+    await page.click("#btn-new")
+    await asyncio.sleep(2.6)
+    for key, wait in (("ArrowRight", 0.5), ("ArrowUp", 0.5), ("ArrowRight", 0.6), ("ArrowDown", 0.6)):
+        await page.keyboard.press(key)
+        await asyncio.sleep(wait)
+    await asyncio.sleep(0.3)
+    await page.evaluate("() => { const p = document.querySelector('canvas'); if (p) p.style.boxShadow = 'none'; }")
 
 
 async def play_asteroids(page):

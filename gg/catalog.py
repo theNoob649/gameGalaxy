@@ -75,7 +75,11 @@ def A(key, name, desc, rule, secret=False):
 def G(slug, title, category, blurb, description, color, *, dir=None,
       controls=(), tutorial=(), achievements=(), hud=(), difficulty=1,
       wins=False, own_tutorial=False, under_construction=False,
-      external_url=None, daily=False, players="1", landscape=False):
+      external_url=None, daily=False, players="1", landscape=False,
+      src=None, online=False, room_links=False):
+    """src: load the game from this URL instead of /static/games/<dir>/.
+    online: an online multiplayer game (gets a MULTIPLAYER badge).
+    room_links: pass ?room= / ?create= / ?join= from the game page to the game."""
     return {
         "slug": slug,
         "dir": dir or slug,
@@ -96,6 +100,9 @@ def G(slug, title, category, blurb, description, color, *, dir=None,
         "daily": daily,
         "players": players,
         "landscape": landscape,
+        "src_override": src,
+        "online": online,
+        "room_links": room_links,
     }
 
 
@@ -543,14 +550,36 @@ GAMES = [
           A("score-20k", "Block Master", "Score 20,000 points.", S("best", ">=", 20000)),
       ]),
     G("maze-muncher", "Maze Muncher", "arcade", dir="pacman",
-      blurb="Currently being fixed. The ghosts are misbehaving.",
-      description="Clear a maze of dots while four ghosts hunt you. Power pellets turn the "
-                  "tables for a few seconds.",
-      color="#facc15", difficulty=3, under_construction=True,
-      controls=[(["arrows", "wasd"], "Move")],
-      tutorial=[("Move", "Arrow keys to steer through the maze."),
-                ("Eat", "Eat every dot to clear the level."),
-                ("Ghosts", "Touching a ghost costs a life, unless you just ate a power pellet.")]),
+      blurb="Clear the maze of dots. Four ghosts hunt you down.",
+      description="Munch all 240 dots while four ghosts hunt you, each in its own way: one "
+                  "chases, one cuts you off, one flanks and one keeps its distance. Power "
+                  "pellets turn them blue so you can eat them. 256 levels, and your game saves "
+                  "between levels.",
+      color="#facc15", difficulty=3,
+      controls=[(["arrows", "wasd"], "Move (press early to turn at the next corner)"),
+                (["drag"], "Swipe on touch")],
+      tutorial=[("Move", "Arrow keys or WASD move you through the maze. Press a direction early "
+                         "and you'll turn at the next corner."),
+                ("Eat", "Eat every small dot to clear the level."),
+                ("Ghosts", "The 4 ghosts chase you. Touching one costs a life."),
+                ("Power up", "Eat a big flashing pellet in a corner to turn the ghosts blue, "
+                             "then eat them for big points."),
+                ("Fruit", "Grab the fruit when it appears under the ghost house for extra "
+                          "score.")],
+      hud=[["BEST", "best"], ["LEVEL", "maxLevel"]],
+      achievements=[
+          A("first-dot", "First Dot", "Eat your first dot.", S("dots", ">=", 1)),
+          A("pellet-head", "Pellet Head", "Eat a power pellet.", S("pellets", ">=", 1)),
+          A("ghostbuster", "Ghostbuster", "Eat all 4 ghosts on one power pellet.", CUSTOM()),
+          A("fruit-hunter", "Fruit Hunter", "Eat 10 pieces of fruit.", S("fruits", ">=", 10)),
+          A("level-5", "Level 5", "Reach level 5.", S("maxLevel", ">=", 5)),
+          A("level-10", "Level 10", "Reach level 10.", S("maxLevel", ">=", 10)),
+          A("level-50", "Level 50", "Reach level 50.", S("maxLevel", ">=", 50)),
+          A("10k", "10K Club", "Score 10,000 points in one game.", S("best", ">=", 10000)),
+          A("extra-life", "Extra Life", "Earn the bonus life at 10,000 points.", CUSTOM()),
+          A("perfect", "Perfect Level", "Clear a level without losing a life.", CUSTOM()),
+          A("marathon", "Marathon Muncher", "Eat 10,000 dots in total.", S("dots", ">=", 10000)),
+      ]),
     G("asteroids", "Asteroids", "arcade",
       "Pilot the ship, blast rocks. Wraps around the edges.",
       "Drift through space blasting rocks. Big rocks split into smaller, faster ones. Fly off "
@@ -836,6 +865,42 @@ GAMES = [
           A("streak-7", "7-Day Streak", "Solve 7 daily chains in a row.", S("bestStreak", ">=", 7)),
           A("streak-30", "30-Day Streak", "Solve 30 daily chains in a row.", S("bestStreak", ">=", 30)),
       ]),
+    G("brawlogy", "Brawlogy", "word",
+      "Every answer is a spell. Rare answers hit harder. Brawl your friends.",
+      "Rarity-scored trivia with a spellcasting twist. Name as many answers as you can before "
+      "time runs out: the fewer players who think of an answer, the more powerful the spell. "
+      "Play seven solo rounds of Cast or Recast, or start a room for up to 20 mages, where "
+      "casting the same spell as someone else drags you both into a 15-second duel.",
+      "#b23cff", difficulty=2, players="1-20", online=True, room_links=True,
+      src="/brawlogy/play",
+      controls=[(["type"], "Cast a spell (type an answer)"), (["enter"], "Cast"), (["R"], "Recast (solo)")],
+      tutorial=[("Cast spells", "Every answer you type is a spell you cast. Cast as many as you can before time runs out."),
+                ("Rare is powerful", "Cantrip, Minor Hex, Enchantment, Ritual, Archmagic, One in a Brawlogy. "
+                                     "The fewer players who think of an answer, the more it's worth. Aim for the weird, specific ones!"),
+                ("Solo: Cast or Recast", "After each spell you can CAST it or RECAST for something rarer. "
+                                         "Recasting costs mana, and you get 3 per round."),
+                ("Multiplayer: the Brawl", "If you and another mage cast the SAME spell, you're pulled into a BRAWL: "
+                                           "a 15-second spell duel. The winner steals all the points."),
+                ("Go!", "Pick a theme pack, pick a mode, and cast smart.")],
+      hud=[["BEST", "solo.best"], ["SPELLS", "spells"]],
+      achievements=[
+          A("apprentice", "Apprentice", "Complete your first solo round.", S("solo.rounds", ">=", 1)),
+          A("mana-master", "Mana Master", "Recast 3 times in one round and trade up every time.", CUSTOM()),
+          A("pure-cast", "Pure Cast", "Finish a solo game without spending any mana.", S("solo.pure", ">=", 1)),
+          A("enchanter", "Enchanter", "Cast an Enchantment-tier spell.", S("topTier", ">=", 2)),
+          A("archmage", "Archmage", "Cast an Archmagic-tier spell.", S("topTier", ">=", 4)),
+          A("one", "One in a Brawlogy", "Cast a top-tier spell.", S("topTier", ">=", 5)),
+          A("duelist", "Duelist", "Win your first Brawl.", S("mp.brawlsWon", ">=", 1)),
+          A("undefeated", "Undefeated", "Win 5 Brawls in a row.", S("mp.bestStreak", ">=", 5)),
+          A("jinxed", "Jinxed", "Lose a Brawl. It happens to the best of us.", S("mp.brawlsLost", ">=", 1)),
+          A("host", "Host with the Most", "Host 10 games.", S("mp.hosted", ">=", 10)),
+          A("coven", "Coven", "Play in a room with 10 or more mages.", S("mp.maxRoom", ">=", 10)),
+          A("polyglot", "Polyglot Mage", "Win a room in every theme pack.", CUSTOM()),
+          A("grimoire", "Grimoire", "Cast 1,000 valid spells.", S("spells", ">=", 1000)),
+          A("alexandria", "Library of Alexandria", "Cast 10,000 valid spells.", S("spells", ">=", 10000)),
+          A("chain", "Chain Duelist", "Win 3 Brawls in one game.", S("mp.chain", ">=", 3)),
+          A("secret", "Brews and Spells", "Cast \"jinxed\" as a spell.", CUSTOM(), secret=True),
+      ]),
 ]
 
 
@@ -862,7 +927,7 @@ SLUG_ALIASES = {
 RECOMMENDED_ORDER = [
     "repair-shop", "greenhaven", "deep-harbor", "dig-site", "conveyor", "bramble-co",
     "terrarium", "signal-station",
-    "daily-word", "word-wheel", "daily-chain",
+    "brawlogy", "daily-word", "word-wheel", "daily-chain",
     "stack-attack", "snake", "twenty-forty-eight", "flap", "coal-clicker", "lockpick",
     "memory-match", "minesweeper", "tic-tac-toe", "tower-defense",
     "asteroids", "pong", "block-breaker", "space-shooter",
@@ -918,7 +983,7 @@ def _build():
                 achs.append(dict(a, id=f"{g['slug']}.{a['key']}", game=g["slug"]))
         g["achievements"] = achs
         g["thumb"] = f"/static/games/{g['dir']}/thumb.png"
-        g["src"] = g["external_url"] or f"/static/games/{g['dir']}/index.html"
+        g["src"] = g["src_override"] or g["external_url"] or f"/static/games/{g['dir']}/index.html"
         by_slug[g["slug"]] = g
     rec = {s: i for i, s in enumerate(RECOMMENDED_ORDER)}
     for g in GAMES:
@@ -942,8 +1007,17 @@ def similar_games(game, n=4):
     return same[:n]
 
 
+# A launch week can take over the featured slot from the rotation.
+LAUNCH_FEATURES = [
+    (date(2026, 12, 3), date(2026, 12, 13), "brawlogy", "New! Every answer is a spell. Start a room and Brawl your friends."),
+]
+
+
 def featured_for(day=None):
     day = day or date.today()
+    for start, end, slug, tagline in LAUNCH_FEATURES:
+        if start <= day <= end and slug in GAMES_BY_SLUG:
+            return GAMES_BY_SLUG[slug], tagline
     week = day.isocalendar()[1] + day.isocalendar()[0] * 53
     slug, tagline = FEATURED_ROTATION[week % len(FEATURED_ROTATION)]
     return GAMES_BY_SLUG[slug], tagline
@@ -960,7 +1034,7 @@ def client_catalog():
             "slug": g["slug"], "dir": g["dir"], "title": g["title"], "cat": g["category"],
             "blurb": g["blurb"], "color": g["color"], "thumb": g["thumb"], "i": g["index"],
             "rec": g["rec"], "diff": g["difficulty"], "playable": g["playable"],
-            "tracked": g["tracked"], "daily": g["daily"], "hud": g["hud"],
+            "tracked": g["tracked"], "daily": g["daily"], "hud": g["hud"], "online": g["online"],
         }
         for g in GAMES
     ]
