@@ -70,7 +70,10 @@
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
       G.glows.forEach(([x, y, r, col, a]) => {
-        const cx = ox + x * s, cy = oy + y * s, rr = r * s * (opts.glowSize || 1.6);
+        const cx = ox + x * s, cy = oy + y * s;
+        // Fade out before the canvas edge, or the glow shows as a hard square.
+        const rr = Math.min(r * s * (opts.glowSize || 1.6), cx, cy, canvas.width - cx, canvas.height - cy);
+        if (rr <= 1) return;
         const grd = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
         grd.addColorStop(0, rgba(col, (a == null ? 0.55 : a)));
         grd.addColorStop(1, rgba(col, 0));
@@ -477,6 +480,9 @@
     joystick: ["............", "............", "..########..", ".##########.", "##w#####y###", "#www###y#y##", "##w#####y###", "############", "####....####", ".##......##.", "............", "............"],
     cube: ["............", ".##########.", ".##########.", ".#n##n###n#.", ".nnn#nnnnnn.", ".nmnnnnnmnn.", ".nnnnmnnnnn.", ".nnnnnnnmnn.", ".nmnnnnnnnn.", ".nnnnnmnnnn.", ".nnnnnnnnnn.", "............"],
     flask: ["....wwww....", ".....ww.....", ".....ww.....", ".....ww.....", "....wwww....", "...w####w...", "..w######w..", "..w#y####w..", ".w####y###w.", ".w########w.", "..wwwwwwww..", "............"],
+    book: ["............", ".####..####.", "#wwww##wwww#", "#w##w##w##w#", "#wwww##wwww#", "#w##w##w#ww#", "#wwww##wwww#", "#w#ww##w##w#", "#wwww##wwww#", ".####dd####.", ".....dd.....", "............"],
+    wands: ["y..........y", "yy........yy", "..#......#..", "...#....#...", "....#..#....", ".....##.....", ".....##.....", "....d..d....", "...d....d...", "..d......d..", ".d........d.", "d..........d"],
+    key: ["...######...", "..##wwww##..", "..#w#..#w#..", "..#w#..#w#..", "..##wwww##..", "...######...", ".....##.....", ".....####...", ".....##.....", ".....###....", ".....##.....", "............"],
   };
   function packIcon(canvas, icon, color) {
     const key = "p:" + icon + color;
@@ -583,8 +589,31 @@
     blit(canvas, G);
   }
 
+  // Brazier: a gold fire bowl on a stone post, three flame frames.
+  const FLAMES = [
+    ["....#.....", "....##....", "...###....", "...####.#.", "..#####...", "..##y###..", ".##yyy##..", ".##ywy##..", "..#yww#..."],
+    [".....#....", "....##....", "....###...", ".#.####...", "..#####...", "..###y##..", "..##yyy##.", "..##ywy##.", "...#wwy#.."],
+    ["...#......", "...##.....", "..####....", "..####....", ".######.#.", ".##y###...", ".#yyyy##..", ".##ywy##..", "..#yww#..."],
+  ];
+  const BRAZIER = ["gggggggggggg", ".gGGGGGGGGg.", "..gGGGGGGg..", "...GGGGGG...", ".....ss.....", ".....sS.....", ".....sS.....", "....ssSS....", "...sssSSS..."];
+  function brazier(canvas, t, col) {
+    col = col || "#ff7a2f";
+    const f = Math.floor((t || 0) / 130) % 3;
+    const key = "b:" + f + col;
+    let G = cache.get(key);
+    if (!G) {
+      G = grid(14, 20);
+      map(G, FLAMES[f], { "#": col, y: "#ffd447", w: "#ffffff" }, 2, 0);
+      map(G, BRAZIER, { g: "#ffd447", G: "#c99a1a", s: "#6a5a7c", S: "#45385a" }, 1, 9);
+      outline(G);
+      G.glows.push([7, 5, 7, col, 0.55]);
+      cache.set(key, G);
+    }
+    blit(canvas, G, { glowSize: 1.9 });
+  }
+
   window.Sprites = {
     COUNT: AV.length, AVATARS: AV.map((a) => a.n), TIER_COLORS, PRISM,
-    avatar, animatedAvatar, mascot, sigil, packIcon, crown, grimoire, hourglass, brandOrb, shade,
+    avatar, animatedAvatar, mascot, sigil, packIcon, crown, grimoire, hourglass, brandOrb, brazier, shade,
   };
 })();

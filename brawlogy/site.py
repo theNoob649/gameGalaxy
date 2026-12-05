@@ -8,10 +8,11 @@ it sits at the root, with a landing page, how-to-play, packs and privacy
 pages around it.
 """
 
+import json
 import os
 from datetime import date
 
-from flask import Flask, Response, redirect, render_template, request
+from flask import Flask, Response, redirect, render_template, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import content, rarity, web
@@ -52,9 +53,30 @@ def create_app():
     def about():
         return redirect("/how-to-play", 301)
 
+    img_dir = os.path.join(os.path.dirname(__file__), "static", "img")
+
     @app.route("/favicon.ico")
     def favicon():
-        return redirect("/assets/img/icon.svg", 301)
+        return send_from_directory(img_dir, "favicon.ico", mimetype="image/vnd.microsoft.icon", max_age=604800)
+
+    @app.route("/apple-touch-icon.png")
+    @app.route("/apple-touch-icon-precomposed.png")
+    def apple_touch_icon():
+        return send_from_directory(img_dir, "apple-touch-icon.png", max_age=604800)
+
+    @app.route("/site.webmanifest")
+    def manifest():
+        return Response(json.dumps({
+            "name": "Brawlogy", "short_name": "Brawlogy",
+            "description": "Spellcasting trivia. The rarer the answer, the stronger the spell.",
+            "start_url": "/play", "scope": "/", "display": "standalone",
+            "background_color": "#1A1222", "theme_color": "#1A1222",
+            "icons": [
+                {"src": "/assets/img/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                {"src": "/assets/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/assets/img/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+            ],
+        }), mimetype="application/manifest+json")
 
     @app.route("/robots.txt")
     def robots():

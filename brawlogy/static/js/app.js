@@ -179,7 +179,43 @@
     SCREENS.forEach((s) => { const e = document.getElementById(s); if (e) e.hidden = s !== id; });
     screen = id;
     updateMusic();
+    sceneFor(id);
+    paintLeave();
     if (!EMBED) window.scrollTo(0, 0);
+  }
+  // A LEAVE button in the top bar whenever you're in a room or a solo run.
+  function paintLeave() {
+    const inRoom = !!mp.link && screen !== "s-lobby" && screen !== "s-menu";
+    const inSolo = screen === "s-solo" || screen === "s-solo-sum";
+    $("#btn-leave").hidden = !(inRoom || inSolo);
+  }
+  $("#btn-leave").addEventListener("click", () => {
+    Sfx.play("click");
+    const room = !!mp.link;
+    $("#leave-title").textContent = room ? "LEAVE THE ROOM?" : "QUIT THIS GAME?";
+    $("#leave-text").textContent = room
+      ? "You'll give up your seat and your score. You can join again with the room code."
+      : "This round won't count, but finished rounds are saved. Resume from the menu any time.";
+    $("#leave-yes").textContent = room ? "LEAVE ROOM" : "QUIT";
+    openModal("m-leave");
+  });
+  $("#leave-yes").addEventListener("click", () => {
+    closeModals();
+    Sfx.play("click");
+    if (mp.link) leaveRoom();
+    else go("menu");
+  });
+  // The backdrop follows the game: pack colour during rounds, a storm for
+  // Brawls, gold for the crowning, calm violet everywhere else.
+  function sceneFor(id) {
+    if (!window.Scene) return;
+    Scene.mood(id === "s-brawl" ? "storm" : id === "s-final" ? "gold" : "calm");
+    let tint = "#B23CFF";
+    if (id === "s-solo" && cur && cur.pack) tint = cur.pack.color;
+    else if ((id === "s-mp" || id === "s-reveal") && mp.st && mp.st.prompt) tint = mp.st.prompt.color || tint;
+    else if (id === "s-brawl") tint = "#FF3EB5";
+    else if (id === "s-final") tint = "#FFD447";
+    Scene.tint(tint);
   }
   function updateMusic() {
     const want = acted && prefs.music && ["s-menu", "s-solo-setup", "s-form", "s-lobby"].indexOf(screen) >= 0;
@@ -398,7 +434,7 @@
     $("#so-round").textContent = `ROUND ${solo.round} / ${SOLO_ROUNDS}`;
     $("#so-pack").textContent = r.pack.name;
     $(".prompt-text", $("#so-prompt")).textContent = r.prompt.text;
-    $("#so-cards").innerHTML = "";
+    clearCards($("#so-cards"));
     $("#so-weave").hidden = true;
     msg("so", "");
     renderMana();
@@ -475,9 +511,18 @@
     if (c.pct != null && !c.fizzle) d.title = `${c.name}: ${c.pct}% of mages cast this`;
     return d;
   }
+  function countCards(wrap) {
+    const n = document.getElementById(wrap.id.replace("-cards", "-count"));
+    if (n) n.textContent = $$(".card:not(.fizzle)", wrap).length;
+  }
+  function clearCards(wrap) {
+    wrap.innerHTML = "";
+    countCards(wrap);
+  }
   function addCard(wrap, c, fromEl) {
     const d = cardEl(c);
     wrap.prepend(d);
+    countCards(wrap);
     if (fromEl && !c.fizzle) {
       const a = FX.center(fromEl), b = FX.center(d);
       FX.projectile(a, b, c.sealed ? "#B23CFF" : tierColor(c.tier), { time: 0.3, lift: 40, size: 6 });
@@ -1021,9 +1066,7 @@
   // ---------------- lobby ----------------
   const PACK_OPTIONS = PACKS.concat([RANDOM_PACK]);
   function buildSettingsForm() {
-    const sel = $("#set-pack");
-    sel.innerHTML = PACK_OPTIONS.map((p) => `<option value="${esc(p.key)}">${esc(p.name)}</option>`).join("");
-    sel.addEventListener("change", () => pushSettings({ pack: sel.value }));
+    buildVoteGrid();
     const seg = (wrap, vals, fieldName, suffix) => {
       wrap.innerHTML = vals.map((v) => `<button type="button" data-v="${v}">${v}${suffix}</button>`).join("");
       wrap.addEventListener("click", (e) => {
@@ -1042,9 +1085,57 @@
     Sfx.play("click");
     send(Object.assign({ t: "settings" }, change));
   }
-  function settingsText(st) {
-    const p = PACK[st.pack] || RANDOM_PACK;
-    return `${p.name} pack, ${st.rounds} rounds, ${st.timer}s each, Brawls ${st.brawl ? "on" : "off"}.`;
+  // Pack vote: every mage taps a pack; the room plays the most-voted one.
+  function buildVoteGrid() {
+    const wrap = $("#lb-packs");
+    wrap.innerHTML = "";
+    PACK_OPTIONS.forEach((p) => {
+      const b = el("button", "pack");
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", "false");
+      b.dataset.pack = p.key;
+      b.style.setProperty("--c", p.color);
+      const c = cnv(28, 28);
+      Sprites.packIcon(c, p.icon, p.color);
+      b.appendChild(c);
+      b.appendChild(el("span", "pn", esc(p.name.toUpperCase())));
+      b.appendChild(el("span", "voters"));
+      b.appendChild(el("span", "count"));
+      b.addEventListener("click", () => {
+        if (!mp.st || mp.st.phase !== "lobby") return;
+        Sfx.play("click");
+        if (mp.st.host === mp.st.you) { prefs.room.pack = p.key; savePrefs(); }
+        send({ t: "vote", pack: p.key });
+      });
+      wrap.appendChild(b);
+    });
+  }
+  function paintVotes(s) {
+    const votes = s.votes || {};
+    const wrap = $("#lb-packs");
+    const sig = JSON.stringify([votes, s.settings.pack, s.players.map((p) => [p.id, p.avatar])]);
+    if (wrap.dataset.sig === sig) return;
+    wrap.dataset.sig = sig;
+    const byPack = {};
+    Object.keys(votes).forEach((pid) => { (byPack[votes[pid]] = byPack[votes[pid]] || []).push(pid); });
+    $$(".pack", wrap).forEach((b) => {
+      const k = b.dataset.pack;
+      const who = byPack[k] || [];
+      b.setAttribute("aria-checked", String(votes[s.you] === k));
+      b.classList.toggle("winner", s.settings.pack === k);
+      const v = $(".voters", b);
+      v.innerHTML = "";
+      who.slice(0, 4).forEach((pid) => v.appendChild(avatarCanvas(player(s, pid).avatar, 32)));
+      if (who.length > 4) v.appendChild(el("span", "more", "+" + (who.length - 4)));
+      $(".count", b).textContent = who.length ? String(who.length) : "";
+      const pk = PACK[k] || RANDOM_PACK;
+      b.title = `${pk.name}: ${pk.blurb || ""}` + (who.length ? `
+Votes: ${who.map((pid) => player(s, pid).name).join(", ")}` : "");
+    });
+    const pk = PACK[s.settings.pack] || RANDOM_PACK;
+    const total = Object.keys(votes).length;
+    $("#vote-note").textContent = `${total ? "PLAYING" : "NO VOTES YET"}: ${pk.name.toUpperCase()}`;
   }
   function renderLobby(s) {
     const isHost = s.host === s.you;
@@ -1060,15 +1151,14 @@
       qr.src = `${BASE}/qr/${s.code}.svg`;
     }
     $("#lb-wait").hidden = isHost;
-    $("#lb-settings").hidden = !isHost;
-    if (isHost) {
-      const sel = $("#set-pack");
-      if (document.activeElement !== sel) sel.value = s.settings.pack;
-      $$("#set-rounds button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.v) === s.settings.rounds)));
-      $$("#set-timer button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.v) === s.settings.timer)));
-      $("#set-brawl").checked = !!s.settings.brawl;
-    }
-    $("#lb-settings-view").textContent = isHost ? "" : settingsText(s.settings);
+    // Everyone sees the settings; only the host can change them.
+    $("#lb-settings").classList.toggle("locked", !isHost);
+    $$("#lb-settings button, #lb-settings input").forEach((x) => { x.disabled = !isHost; });
+    $("#set-lock").hidden = isHost;
+    $$("#set-rounds button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.v) === s.settings.rounds)));
+    $$("#set-timer button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.v) === s.settings.timer)));
+    $("#set-brawl").checked = !!s.settings.brawl;
+    paintVotes(s);
     renderPlayers(s, $("#lb-players"), false);
     const online = s.players.filter((p) => p.online).length;
     $("#lb-count").textContent = `${s.players.length} / ${CFG.maxPlayers || 20}`;
@@ -1124,7 +1214,7 @@
     $("#mp-round").textContent = `ROUND ${s.round} / ${s.settings.rounds}`;
     $("#mp-pack").textContent = `${s.prompt ? s.prompt.packName : ""} · ROOM ${s.code}`;
     $(".prompt-text", $("#mp-prompt")).textContent = s.prompt ? s.prompt.text : "";
-    $("#mp-cards").innerHTML = "";
+    clearCards($("#mp-cards"));
     $("#mp-input").value = "";
     $("#mp-input").disabled = s.phase !== "round";
     msg("mp", "");
@@ -1132,7 +1222,7 @@
   }
   function renderMine(s) {
     const mine = s.mine || [];
-    if (mine.length < mp.mineN) { $("#mp-cards").innerHTML = ""; mp.mineN = 0; }
+    if (mine.length < mp.mineN) { clearCards($("#mp-cards")); mp.mineN = 0; }
     for (let i = mp.mineN; i < mine.length; i++) {
       const x = mine[i];
       addCard($("#mp-cards"), x.ok ? { name: x.name, sealed: true } : { name: x.name, fizzle: true }, x.ok ? $("#mp-input") : null);
@@ -1241,6 +1331,7 @@
     f.style.animation = "";
     setTimeout(() => { f.hidden = true; }, 1150);
     FX.shake();
+    if (window.Scene) Scene.flash();
     Sfx.play("brawl");
   }
   function startBrawl(s) {
@@ -1287,7 +1378,9 @@
     mp.castPose[ev.pid] = performance.now() + 400;
     const a = FX.center(from), b = FX.center(to);
     FX.projectile(a, b, mp.element, { time: 0.45, lift: 60, onHit: () => { Sfx.play("hit"); FX.ring(b.x, b.y, mp.element, 40); } });
-    FX.text(a.x, a.y - 60, ev.name, mp.element, 11);
+    // Quick casts would print on top of each other: step each one up and sideways.
+    const k = mp.streak[ev.pid];
+    FX.text(a.x + (k % 2 ? -36 : 36), a.y - 56 - (k % 3) * 24, ev.name, mp.element, 11);
     if (ev.pid !== s.you) Sfx.play("zap", mp.streak[ev.pid]);
   }
   function endBrawl(s) {
@@ -1320,7 +1413,7 @@
           FX.bolt(a, z, mp.element);
           FX.projectile(a, z, mp.element, {
             time: 0.7, size: 16, lift: 110,
-            onHit: () => { FX.smoke(z.x, z.y, 18); FX.shake(); Sfx.play("hit"); },
+            onHit: () => { FX.smoke(z.x, z.y, 18); FX.shake(); if (window.Scene) Scene.flash(); Sfx.play("hit"); },
           });
         }, 250 + i * 180);
       });
@@ -1500,13 +1593,19 @@
   // The animation loop: mascot, hourglass, grimoire, timers, fighters
   // ------------------------------------------------------------------
   const mascotCv = $("#mascot"), lbMascot = $("#lb-mascot"), brandCv = $(".brand-orb");
+  const braziers = $$("canvas[data-brazier]");
+  $$("canvas[data-icon]").forEach((c) => Sprites.packIcon(c, c.dataset.icon, c.dataset.color));
+  $$("canvas[data-sigil]").forEach((c) => Sprites.sigil(c, Number(c.dataset.sigil)));
   let lastDraw = 0;
   function frame(t) {
     requestAnimationFrame(frame);
     if (t - lastDraw < 30) return;
     lastDraw = t;
     if (brandCv && Math.floor(t / 100) % 2 === 0) Sprites.brandOrb(brandCv, t);
-    if (screen === "s-menu") Sprites.mascot(mascotCv, t);
+    if (screen === "s-menu") {
+      Sprites.mascot(mascotCv, t);
+      braziers.forEach((c, i) => Sprites.brazier(c, t + i * 190, c.dataset.brazier));
+    }
     if (screen === "s-lobby" && !$("#lb-wait").hidden) {
       Sprites.mascot(lbMascot, t);
       lbMascot.style.transform = `translateX(${Math.sin(t / 1400) * 60}px) scaleX(${Math.cos(t / 1400) >= 0 ? 1 : -1})`;
@@ -1605,6 +1704,7 @@
   // ------------------------------------------------------------------
   // Boot
   // ------------------------------------------------------------------
+  if (window.Scene) Scene.start($("#scene"));
   Sfx.init({ embed: EMBED, sound: prefs.sound, music: prefs.music });
   paintToggles();
   renderTierTable();

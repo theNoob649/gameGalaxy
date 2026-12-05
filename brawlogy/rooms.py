@@ -73,6 +73,7 @@ class Room:
         self.players = {}
         self.host = None
         self.settings = {"pack": "classics", "rounds": 5, "timer": 25, "brawl": True}
+        self.votes = {}  # pid -> pack key the player wants ("random" allowed)
         self.phase = "lobby"
         self.ends = 0
         self.round = 0
@@ -141,6 +142,8 @@ class Room:
             self.event("kick" if kicked else "leave", pid=pid, name=p.name)
             if self.host == pid:
                 self.pick_host()
+            if self.votes.pop(pid, None) and self.phase == "lobby":
+                self.tally_pack()
             if self.brawl and pid in self.brawl["duelists"]:
                 pass  # they just stop casting; the duel still resolves
             if not self.players:
@@ -148,6 +151,27 @@ class Room:
             elif self.phase not in ("lobby", "final") and len(self.players) < 2:
                 self.finish()
             self.bump()
+
+    def tally_pack(self):
+        """The room plays the pack with the most votes. The host's vote breaks
+        a tie, then the current pick, then pack order."""
+        counts = {}
+        for pid, key in self.votes.items():
+            if pid in self.players:
+                counts[key] = counts.get(key, 0) + 1
+        if not counts:
+            return
+        top = max(counts.values())
+        tied = [k for k, n in counts.items() if n == top]
+        order = list(content.PACKS) + ["random"]
+        host_vote = self.votes.get(self.host)
+        if host_vote in tied:
+            pick = host_vote
+        elif self.settings["pack"] in tied:
+            pick = self.settings["pack"]
+        else:
+            pick = min(tied, key=lambda k: order.index(k) if k in order else len(order))
+        self.settings["pack"] = pick
 
     def pick_host(self):
         cands = sorted(self.online_players(), key=lambda p: p.joined) or sorted(self.players.values(), key=lambda p: p.joined)
@@ -385,10 +409,17 @@ class Room:
                 r = self.cast(p, msg.get("text"))
                 r.update(t="cast", id=msg.get("id"))
                 return r
+            if t == "vote" and self.phase == "lobby":
+                if msg.get("pack") in content.PACKS or msg.get("pack") == "random":
+                    self.votes[p.id] = msg["pack"]
+                    self.tally_pack()
+                    self.bump()
+                return None
             if t == "settings" and is_host and self.phase == "lobby":
                 s = self.settings
                 if msg.get("pack") in content.PACKS or msg.get("pack") == "random":
-                    s["pack"] = msg["pack"]
+                    self.votes[p.id] = msg["pack"]  # the host's pick is the host's vote
+                    self.tally_pack()
                 if msg.get("rounds") in ROUND_CHOICES:
                     s["rounds"] = msg["rounds"]
                 if msg.get("timer") in TIMER_CHOICES:
@@ -432,6 +463,7 @@ class Room:
                 "t": "state", "v": self.version, "now": now_ms(), "code": self.code, "you": pid,
                 "host": self.host, "phase": self.phase, "ends": self.ends, "round": self.round,
                 "settings": dict(self.settings), "games": self.games,
+                "votes": {who: k for who, k in self.votes.items() if who in self.players},
                 "players": [p.public() for p in sorted(self.players.values(), key=lambda p: p.joined)],
                 "feed": list(self.feed)[-12:],
             }
