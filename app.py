@@ -6,9 +6,10 @@ JS pages under static/games/<dir>/ embedded in an iframe on /fun/<slug>.
 There are no accounts: the player's name, saves, settings, stats and
 achievements all live in the browser (localStorage).
 
-Brawlogy (brawlogy/) is mounted at /brawlogy: its game client, answer
-checking, rarity counts and multiplayer rooms. It also runs on its own as
-a separate website (see brawlogy/README.md).
+Brawlogy is mounted at /brawlogy: its game client, answer checking, rarity
+counts and multiplayer rooms. It's its own project
+(https://github.com/theNoob649/Brawlogy), installed with pip at the commit
+pinned in requirements.txt, and also runs on its own as a separate website.
 """
 
 import json
@@ -22,7 +23,11 @@ from flask import (
 from markupsafe import Markup
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-import brawlogy
+# Brawlogy's SQLite file (used when no DATABASE_URL is set) lives in this
+# folder, not inside the installed package.
+os.environ.setdefault("BRAWLOGY_DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "brawlogy.db"))
+
+import brawlogy  # noqa: E402
 from gg import achievements as ach
 from gg import icons
 from gg.catalog import (

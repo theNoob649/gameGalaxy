@@ -25,8 +25,8 @@ Written 2026-12-05 at the end of a long Claude Code session. Everything below wa
 
 | Path | What it is |
 |---|---|
-| `C:\Users\evand\game-galaxy` | Game Galaxy repo (this folder). Carries a synced copy of Brawlogy in `brawlogy/`. |
-| `C:\Users\evand\Brawlogy` | Brawlogy's own repo (the official source of truth). Has `render.yaml`, `Procfile` (`gunicorn brawlogy.wsgi:app -c gunicorn.conf.py`), `gunicorn.conf.py`, `docs/` screenshots, `tools/make_icons.py`, and the same `brawlogy/` package. |
+| `C:\Users\evand\game-galaxy` | Game Galaxy repo (this folder). Installs Brawlogy with pip from its GitHub repo, pinned to a commit in `requirements.txt` (since 2026-12-06; before that it carried a copied `brawlogy/` folder). |
+| `C:\Users\evand\Brawlogy` | Brawlogy's own repo (the only copy of the code). Has `pyproject.toml` (so pip can install it), `render.yaml`, `Procfile` (`gunicorn brawlogy.wsgi:app -c gunicorn.conf.py`), `gunicorn.conf.py`, `docs/` screenshots, `tools/make_icons.py`, and the same `brawlogy/` package. |
 
 ### Game Galaxy (`game-galaxy/`)
 
@@ -40,11 +40,11 @@ Written 2026-12-05 at the end of a long Claude Code session. Everything below wa
 | `static/games/<dir>/` | Each game is a self-contained vanilla JS page. |
 | `static/js/gg-core.js` | Client core: storage, achievements (`ach.unlock`), the `GG` bridge games use. |
 | `static/js/play.js` | The `/fun/<slug>` page that hosts a game iframe and talks to it with `postMessage`. |
-| `tools/sync_brawlogy.py` | Copies `../Brawlogy/brawlogy` into `./brawlogy`. `--check` lists the differences and exits 1 if there are any. |
+| `tools/bump_brawlogy.py` | Moves the Brawlogy pin in `requirements.txt` to the latest commit on Brawlogy's GitHub `main` (or to a commit you pass). |
 | `tools/build_word_list.py`, `build_word_wheel.py`, `check_chain.py`, `make_thumbnails.py` | Content tools for the word games and thumbnails. |
 | `Procfile`, `gunicorn.conf.py`, `requirements.txt` | Render deploy: `gunicorn app:app -c gunicorn.conf.py`. |
 
-### Brawlogy package (`brawlogy/`, identical in both repos)
+### Brawlogy package (`Brawlogy/brawlogy/`)
 
 | File | What it does |
 |---|---|
@@ -80,7 +80,7 @@ All of these are committed and pushed on `main` in both repos. Game Galaxy commi
 
 ## 5. Decisions made (and why)
 
-- **Where edits happen:** edit in `game-galaxy/brawlogy/`, copy the changed files into `C:\Users\evand\Brawlogy\brawlogy\`, then run `python tools/sync_brawlogy.py --check` from game-galaxy (it must print "already in sync"). Commit both repos with matching messages. The Brawlogy repo is the official home, but both must always match.
+- **Where edits happen:** edit Brawlogy only in `C:\Users\evand\Brawlogy`. Locally, `pip install -e ../Brawlogy` makes Game Galaxy run that folder directly. To ship it on Game Galaxy: push Brawlogy, run `python tools/bump_brawlogy.py` in game-galaxy, then commit and push `requirements.txt`. Render installs the pinned commit on deploy. (Until 2026-12-06 Game Galaxy kept a copied `brawlogy/` folder that was synced by hand; that's gone.)
 - **One gunicorn worker:** rooms live in one process's memory. Threads (64) give the concurrency. More workers would split rooms across processes.
 - **AI judge design:**
   - `claude-haiku-5-5`, thinking disabled, `effort: low`, JSON schema output `{valid, name, reason}`. The answer is wrapped in `<answer>` tags and the prompt treats it as data, never instructions.
@@ -166,8 +166,10 @@ pip install -r requirements.txt
 BRAWLOGY_JUDGE=off BRAWLOGY_DB_PATH="$TEMP/bl_site.db" python -m brawlogy
 # Game Galaxy on http://127.0.0.1:5000 (Brawlogy at /fun/brawlogy, game frame at /brawlogy/play)
 BRAWLOGY_JUDGE=off BRAWLOGY_DB_PATH="$TEMP/bl_gg.db" python app.py
-# Check the two Brawlogy copies match (run in game-galaxy)
-python tools/sync_brawlogy.py --check
+# Make Game Galaxy run your Brawlogy folder live (once per machine)
+pip install -e ../Brawlogy
+# Pin Game Galaxy to Brawlogy's latest pushed commit (run in game-galaxy)
+python tools/bump_brawlogy.py
 ```
 - `BRAWLOGY_JUDGE=off` keeps tests from calling the API. A temp `BRAWLOGY_DB_PATH` keeps test plays out of the real rarity DB.
 - To stop servers from PowerShell: `Get-NetTCPConnection -LocalPort 5000,5001 -State Listen | % { Stop-Process -Id $_.OwningProcess -Force }`.

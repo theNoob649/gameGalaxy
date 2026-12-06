@@ -1,12 +1,8 @@
 Flask>=3.0
 gunicorn>=21.2
-# Brawlogy: live rooms (WebSocket), room QR codes and the answer-rarity
-# database (SQLite by default, Postgres when DATABASE_URL is set)
-simple-websocket>=1.0
-segno>=1.6
-SQLAlchemy>=2.0
-psycopg[binary]>=3.1
-# Brawlogy's AI answer check (only used when ANTHROPIC_API_KEY is set)
-anthropic>=1.5
+# Brawlogy, from its own repo, pinned to a commit. It brings its own
+# dependencies (WebSockets, QR codes, SQLAlchemy, Postgres, anthropic).
+# Move the pin with: python tools/bump_brawlogy.py
+brawlogy @ git+https://github.com/theNoob649/Brawlogy@6c1f21f0297383369c590118617afb87b2c778bb
 # Error reporting (only used when SENTRY_DSN is set)
 sentry-sdk[flask]>=2.0

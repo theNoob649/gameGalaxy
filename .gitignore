@@ -1,5 +1,6 @@
 # Local SQLite databases (Brawlogy answer counts, old account data)
 game_galaxy.db
+brawlogy.db
 brawlogy/*.db
 *.sqlite3
 *.db-journal
