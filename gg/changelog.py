@@ -1,11 +1,24 @@
 """Release notes. Newest first. Bump SITE_VERSION for every user-visible
 release; each device sees the "What's new" popup once per version."""
 
-SITE_VERSION = "2026-12-06.a"
+SITE_VERSION = "2026-12-06.b"
 
 CHANGELOG = [
     {
         "version": SITE_VERSION,
+        "date": "2026-12-06",
+        "title": "Brawlogy: grimoire pages and fairer answer checks",
+        "added": [
+            "When a Brawlogy answer is worded a bit wrong, it now says which one you meant, like \"Not quite. Did you mean Chase the Skies?\"",
+        ],
+        "changed": [
+            "Brawlogy solo: your grimoire has 3 pages a round, and only the spells cast onto them score. Recasting spends mana to keep a page open for something rarer, so every choice matters. The round ends when all 3 pages are filled or time runs out.",
+            "Brawlogy never fizzles a right answer just because checking it is slow. It waits for the answer check however long it takes, in solo and in every room mode. If the check itself fails, the fizzle says so, and you can cast it again.",
+        ],
+        "removed": [],
+    },
+    {
+        "version": "2026-12-06.a",
         "date": "2026-12-06",
         "title": "Brawlogy: Council, Combat and smarter answers",
         "added": [

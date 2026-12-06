@@ -3,6 +3,6 @@ gunicorn>=21.2
 # Brawlogy, from its own repo, pinned to a commit. It brings its own
 # dependencies (WebSockets, QR codes, SQLAlchemy, Postgres, anthropic).
 # Move the pin with: python tools/bump_brawlogy.py
-brawlogy @ git+https://github.com/theNoob649/Brawlogy@6c1f21f0297383369c590118617afb87b2c778bb
+brawlogy @ git+https://github.com/theNoob649/Brawlogy@f3c5f83443c2f3b6aa4a584f6eaf562bea7c30ca
 # Error reporting (only used when SENTRY_DSN is set)
 sentry-sdk[flask]>=2.0

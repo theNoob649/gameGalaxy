@@ -869,7 +869,7 @@ GAMES = [
       "Every answer is a spell. Rare answers hit harder. Brawl your friends.",
       "Rarity-scored trivia with a spellcasting twist. Name as many answers as you can before "
       "time runs out: the fewer players who think of an answer, the more powerful the spell. "
-      "Play seven solo rounds of Cast or Recast, or start a room for up to 20 mages, where "
+      "Play seven solo rounds, each filling 3 grimoire pages with your rarest spells, or start a room for up to 20 mages, where "
       "casting the same spell as someone else drags you both into a 15-second duel.",
       "#b23cff", difficulty=2, players="1-20", online=True, room_links=True,
       src="/brawlogy/play",
@@ -877,8 +877,9 @@ GAMES = [
       tutorial=[("Cast spells", "Every answer you type is a spell you cast. Cast as many as you can before time runs out."),
                 ("Rare is powerful", "Cantrip, Minor Hex, Enchantment, Ritual, Archmagic, One in a Brawlogy. "
                                      "The fewer players who think of an answer, the more it's worth. Aim for the weird, specific ones!"),
-                ("Solo: Cast or Recast", "After each spell you can CAST it or RECAST for something rarer. "
-                                         "Recasting costs mana, and you get 3 per round."),
+                ("Solo: Cast or Recast", "Your grimoire has 3 pages a round, and only spells cast onto them score. "
+                                         "After each spell, CAST it onto a page or RECAST to keep the page open for "
+                                         "something rarer. Recasting costs mana, and you get 3 per round."),
                 ("Multiplayer: the Brawl", "If you and another mage cast the SAME spell, you're pulled into a BRAWL: "
                                            "a 15-second spell duel. The winner steals all the points."),
                 ("Go!", "Pick a theme pack, pick a mode, and cast smart.")],
