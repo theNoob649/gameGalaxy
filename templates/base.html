@@ -38,13 +38,7 @@
     }
   })();
   </script>
-  {% if plausible_script or plausible_domain %}
-  {# Plausible: cookieless page views plus a "Play" event per game (static/js/play.js).
-     The stub queues events until the script loads. #}
-  <script>window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)};plausible.init=plausible.init||function(i){plausible.o=i||{}};{% if plausible_script %}plausible.init();{% endif %}</script>
-  {% if plausible_script %}<script async src="{{ plausible_script }}"></script>
-  {% else %}<script defer data-domain="{{ plausible_domain }}" src="https://plausible.io/js/script.js"></script>{% endif %}
-  {% endif %}
+  {% if plausible_domain %}<script defer data-domain="{{ plausible_domain }}" src="https://plausible.io/js/script.js"></script>{% endif %}
   {% block head %}{% endblock %}
 </head>
 <body class="page-{{ page }}">
