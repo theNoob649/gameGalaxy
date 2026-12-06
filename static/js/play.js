@@ -80,6 +80,10 @@
     pauseEl.hidden = true;
     if (session) G.endSession(session);
     session = G.startSession(game.slug);
+    // Analytics: one cookieless "Play" event per game launch, so plays per game can be compared.
+    if (typeof window.plausible === "function") {
+      try { window.plausible("Play", { props: { game: game.slug } }); } catch (e) { /* ignore */ }
+    }
     startBest = hudValue(0);
     recordShown = false;
     lastTick = Date.now();

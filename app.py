@@ -49,6 +49,13 @@ app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 brawlogy.init_app(app, url_prefix="/brawlogy", embed="gg", join_path="/fun/brawlogy?room={code}")
 
 icons.SPRITE_URL = f"/icons.svg?v={SITE_VERSION}"
+# Plausible analytics (off unless one is set). PLAUSIBLE_SCRIPT is the site's own script URL from
+# Plausible's Site Installation page (https://plausible.io/js/pa-....js); PLAUSIBLE_DOMAIN uses the
+# older shared script.js with data-domain instead.
+PLAUSIBLE_SCRIPT = os.environ.get("PLAUSIBLE_SCRIPT", "").strip()
+if PLAUSIBLE_SCRIPT and not PLAUSIBLE_SCRIPT.startswith("https://"):
+    logging.getLogger("gg").warning("PLAUSIBLE_SCRIPT must be an https:// URL; ignoring it")
+    PLAUSIBLE_SCRIPT = ""
 PLAUSIBLE_DOMAIN = os.environ.get("PLAUSIBLE_DOMAIN", "").strip()
 
 
@@ -83,6 +90,7 @@ def inject_globals():
         "games": GAMES,
         "game_count": len(GAMES),
         "plausible_domain": PLAUSIBLE_DOMAIN,
+        "plausible_script": PLAUSIBLE_SCRIPT,
         "page_data": lambda: Markup(json.dumps(_page_payload()).replace("</", "<\\/")),
         "today": date.today(),
     }
