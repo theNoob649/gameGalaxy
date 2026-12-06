@@ -1,0 +1,6 @@
+# Brawlogy smoke tests (python -m pytest). They drive Microsoft Edge by default;
+# with BRAWLOGY_TEST_BROWSER=chromium, run "python -m playwright install chromium" once.
+# Brawlogy's full browser suite lives in its own repo.
+-r requirements.txt
+pytest>=8
+playwright>=1.45

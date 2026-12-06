@@ -143,13 +143,7 @@ All of these are committed and pushed on `main` in both repos. Game Galaxy commi
 3. **Update Game Galaxy's changelog** (`gg/changelog.py`): add Council, Combat, the AI check, fizzle reasons and brawl answers, and bump `SITE_VERSION`.
 4. **GitHub Pages forwarder for Brawlogy:** a page at `theNoob649.github.io/Brawlogy` that forwards to the Render site, keeping the path so `/Brawlogy/join/ABCD` works. Blocked: waiting for the user's Render URL. The drafted `pages_index.html` (with a `__GAME_URL__` placeholder) was in a temporary folder and may be gone; it's easy to rewrite.
 5. **Persistent database on Render:** set `DATABASE_URL` to a Postgres URL. Without it, Render's free tier wipes the SQLite file on every deploy, losing real answer counts and cached AI verdicts.
-6. **Put the browser tests in the repo** (for example `brawlogy/tests/`). The Playwright scripts this session used lived in a temp scratchpad:
-   - `test_solo.py`
-   - `test_mp.py [base] [gg]`
-   - `test_council.py`
-   - `test_combat.py [base] [db]`
-   - `test_async.py` and `test_mp_async.py` (with `slow_server.py`, a fake judge on port 5002)
-   - `phone_scan.py`
+6. **Done (2026-12-06): browser tests are in the repos.** Brawlogy's full suite is `Brawlogy/tests/` (solo, Classic with a Brawl and brawl answers, Council, Combat, site pages); Game Galaxy has a smoke test of Brawlogy inside `/fun/brawlogy` in `game-galaxy/tests/`. Run `python -m pytest` in either repo (`pip install -r requirements-dev.txt` first). Not yet ported: the slow-judge tests (`test_async.py`, `test_mp_async.py`).
 
 ## 8. Gotchas
 
