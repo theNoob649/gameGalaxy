@@ -1,11 +1,32 @@
 """Release notes. Newest first. Bump SITE_VERSION for every user-visible
 release; each device sees the "What's new" popup once per version."""
 
-SITE_VERSION = "2026-12-05.a"
+SITE_VERSION = "2026-12-06.a"
 
 CHANGELOG = [
     {
         "version": SITE_VERSION,
+        "date": "2026-12-06",
+        "title": "Brawlogy: Council, Combat and smarter answers",
+        "added": [
+            "Brawlogy Council mode for rooms of 3 or more: each mage takes a turn casting one spell, and everyone else votes \"I know it\" or \"never heard of it\". The fewer who knew it, the higher it ranks, from Cantrip all the way to One in a Brawlogy.",
+            "Brawlogy Combat mode for rooms of 2 or more: everyone starts with 100 health and each round is a new wave. Every right answer charges a spell, and rarer answers unlock bigger ones, from Staff Smack and Mend up to Meteor. Tap a mage to aim. Last mage standing wins.",
+            "Brawlogy now checks answers that aren't on its lists, so a correct but unexpected answer can still count.",
+            "When a Brawlogy answer fizzles, you now see a short line on why, like \"So close! Check the spelling.\"",
+            "After a Brawlogy brawl, everyone sees what each duelist cast and a few right answers nobody said.",
+            "110 new Brawlogy questions across all ten packs, and questions no longer repeat from one game to the next.",
+            "Brawlogy rooms: everyone votes on the pack, and there's a Leave button.",
+        ],
+        "changed": [
+            "Brawlogy has a new look, with a pixel night sky and animated panels.",
+            "Brawlogy grades answers more fairly, with stricter lists and many more characters and names.",
+            "In Brawlogy you can keep casting while an answer is being checked. A small spinner shows which words are still pending, and answers cast before time runs out always count.",
+            "Brawlogy no longer slides sideways on phones.",
+        ],
+        "removed": [],
+    },
+    {
+        "version": "2026-12-05.a",
         "date": "2026-12-05",
         "title": "Brawlogy, and no more accounts",
         "added": [
